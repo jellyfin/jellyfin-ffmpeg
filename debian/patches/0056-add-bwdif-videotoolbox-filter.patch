@@ -2,7 +2,7 @@ Index: FFmpeg/configure
 ===================================================================
 --- FFmpeg.orig/configure
 +++ FFmpeg/configure
-@@ -4123,6 +4123,7 @@ boxblur_opencl_filter_deps="opencl gpl"
+@@ -4125,6 +4125,7 @@ boxblur_opencl_filter_deps="opencl gpl"
  bs2b_filter_deps="libbs2b"
  bwdif_cuda_filter_deps="ffnvcodec"
  bwdif_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
@@ -804,17 +804,7 @@ Index: FFmpeg/libavfilter/vf_yadif_videotoolbox.m
 ===================================================================
 --- FFmpeg.orig/libavfilter/vf_yadif_videotoolbox.m
 +++ FFmpeg/libavfilter/vf_yadif_videotoolbox.m
-@@ -95,9 +95,6 @@ static void call_kernel(AVFilterContext
- 
-     [buffer commit];
-     [buffer waitUntilCompleted];
--
--    ff_objc_release(&encoder);
--    ff_objc_release(&buffer);
- }
- 
- static void filter(AVFilterContext *ctx, AVFrame *dst,
-@@ -436,7 +433,8 @@ const FFFilter ff_vf_yadif_videotoolbox
+@@ -435,7 +435,8 @@ const FFFilter ff_vf_yadif_videotoolbox
      .p.name         = "yadif_videotoolbox",
      .p.description  = NULL_IF_CONFIG_SMALL("YADIF for VideoToolbox frames using Metal compute"),
      .p.priv_class   = &yadif_videotoolbox_class,

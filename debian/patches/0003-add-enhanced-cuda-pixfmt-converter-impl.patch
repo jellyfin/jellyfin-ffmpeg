@@ -2,7 +2,7 @@ Index: FFmpeg/doc/filters.texi
 ===================================================================
 --- FFmpeg.orig/doc/filters.texi
 +++ FFmpeg/doc/filters.texi
-@@ -27324,12 +27324,6 @@ frame-consumer that exhausts the limited
+@@ -27333,12 +27333,6 @@ frame-consumer that exhausts the limited
  If set to 1, frames are passed through as-is if they match the desired output
  parameters. This is the default behaviour.
  
@@ -28,38 +28,6 @@ Index: FFmpeg/libavfilter/Makefile
                                                  vf_scale_cuda.ptx.o cuda/load_helper.o
  OBJS-$(CONFIG_SCALE_NPP_FILTER)              += vf_scale_npp.o scale_eval.o
  OBJS-$(CONFIG_SCALE_QSV_FILTER)              += vf_vpp_qsv.o
-Index: FFmpeg/libavfilter/cuda/vector_helpers.cuh
-===================================================================
---- FFmpeg.orig/libavfilter/cuda/vector_helpers.cuh
-+++ FFmpeg/libavfilter/cuda/vector_helpers.cuh
-@@ -109,4 +109,27 @@ inline __device__ float4 lerp_scalar<flo
-     );
- }
- 
-+template<typename T>
-+inline __device__ T saturate_rintf(T a, float factor) {
-+    return rintf(__saturatef(a) * factor);
-+}
-+
-+template<>
-+inline __device__ float2 saturate_rintf<float2>(float2 a, float factor) {
-+    return make_float2(
-+        saturate_rintf(a.x, factor),
-+        saturate_rintf(a.y, factor)
-+    );
-+}
-+
-+template<>
-+inline __device__ float4 saturate_rintf<float4>(float4 a, float factor) {
-+    return make_float4(
-+        saturate_rintf(a.x, factor),
-+        saturate_rintf(a.y, factor),
-+        saturate_rintf(a.z, factor),
-+        saturate_rintf(a.w, factor)
-+    );
-+}
-+
- #endif
 Index: FFmpeg/libavfilter/dither_matrix.h
 ===================================================================
 --- /dev/null
@@ -365,15 +333,15 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 ===================================================================
 --- FFmpeg.orig/libavfilter/vf_scale_cuda.c
 +++ FFmpeg/libavfilter/vf_scale_cuda.c
-@@ -22,21 +22,18 @@
+@@ -22,7 +22,6 @@
  
  #include <float.h>
  #include <stdio.h>
 -#include <string.h>
  
-+#include "libavutil/avassert.h"
+ #include "libavutil/avassert.h"
  #include "libavutil/common.h"
- #include "libavutil/hwcontext.h"
+@@ -30,14 +29,11 @@
  #include "libavutil/hwcontext_cuda_internal.h"
  #include "libavutil/cuda_check.h"
  #include "libavutil/internal.h"
@@ -389,7 +357,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
  #include "filters.h"
  #include "scale_eval.h"
  #include "video.h"
-@@ -56,15 +53,11 @@ static const struct format_entry support
+@@ -57,15 +53,11 @@ static const struct format_entry support
      {AV_PIX_FMT_YUV420P10,"planar10"},
      {AV_PIX_FMT_YUV422P10,"planar10"},
      {AV_PIX_FMT_YUV444P10,"planar10"},
@@ -405,7 +373,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
      {AV_PIX_FMT_P016,     "semiplanar16"},
      {AV_PIX_FMT_P216,     "semiplanar16"},
      {AV_PIX_FMT_0RGB32,   "bgr0"},
-@@ -90,30 +83,6 @@ enum {
+@@ -91,58 +83,6 @@ enum {
      INTERP_ALGO_COUNT
  };
  
@@ -414,6 +382,24 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    FILTER_TMP,
 -    FILTER_NB,
 -};
+-
+-enum {
+-    CUDA_SCALE_DIR_NONE = -1,
+-    CUDA_SCALE_DIR_X,
+-    CUDA_SCALE_DIR_Y,
+-};
+-
+-enum {
+-    CUDA_SCALE_PLANE_PRIMARY = 1 << 0,
+-    CUDA_SCALE_PLANE_CHROMA  = 1 << 1,
+-};
+-
+-typedef struct CUDAScalePassPlan {
+-    int dir[FILTER_NB];
+-    /* Plane groups whose sample grids change along each axis. */
+-    unsigned int x_planes;
+-    unsigned int y_planes;
+-} CUDAScalePassPlan;
 -
 -typedef struct CUDAScaleFilter {
 -    CUdeviceptr weights; ///< float[dst_size][filter_size]
@@ -433,15 +419,29 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    int         external_data;
 -} CUDATex;
 -
+-typedef struct CUDAScaleFilterSet {
+-    CUDAScaleFilter filters[FILTER_NB];
+-    CUDAScaleFilter filters_uv[FILTER_NB];
+-    CUDATex inter_tex;
+-    CUDAScalePassPlan pass_plan;
+-    unsigned int tmp_planes;
+-    int in_width, in_height;
+-    int normalize_crop;
+-} CUDAScaleFilterSet;
+-
  typedef struct CUDAScaleContext {
      const AVClass *class;
  
-@@ -145,20 +114,18 @@ typedef struct CUDAScaleContext {
+@@ -174,93 +114,19 @@ typedef struct CUDAScaleContext {
  
      CUcontext   cu_ctx;
      CUmodule    cu_module;
--    CUfunction  cu_func[FILTER_NB];
--    CUfunction  cu_func_uv[FILTER_NB];
+-    CUfunction  cu_func_fixed;
+-    CUfunction  cu_func_fixed_uv;
+-    CUfunction  cu_func_out[2];
+-    CUfunction  cu_func_out_uv[2];
+-    CUfunction  cu_func_tmp;
+-    CUfunction  cu_func_tmp_uv;
 +    CUfunction  cu_func;
 +    CUfunction  cu_func_uv;
      CUstream    cu_stream;
@@ -450,19 +450,88 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
      int interp_use_linear;
      int interp_as_integer;
  
--    CUDAScaleFilter filters[FILTER_NB];
--    CUDAScaleFilter filters_uv[FILTER_NB];
--    CUDATex inter_tex;
--    int use_filters; /* -1 for auto */
+-    CUDAScaleFilterSet filter_set;
+-    int use_filters;
+-    int use_filters_opt; /* -1 for auto */
 -
      float param;
-+
+-} CUDAScaleContext;
+-
+-/*
+- * Compare the unrounded plane scale. AV_CEIL_RSHIFT() can hide a change
+- * in sample geometry for odd dimensions: 3px 4:4:4 -> 5px 4:2:0 has
+- * three stored chroma samples on each side, but the virtual plane size
+- * changes from 3 to 2.5 and still requires filtering.
+- */
+-static int cudascale_plane_needs_scale(int in_size, int out_size,
+-                                       int in_sub, int out_sub)
+-{
+-    return (int64_t)out_size * (1 << in_sub) !=
+-           (int64_t)in_size  * (1 << out_sub);
+-}
+-
+-static int cudascale_plane_is_downscaled(int in_size, int out_size,
+-                                         int in_sub, int out_sub)
+-{
+-    return (int64_t)out_size * (1 << in_sub) <
+-           (int64_t)in_size  * (1 << out_sub);
+-}
+-
+-static double cudascale_plane_virtual_size(int src_size,
+-                                           int in_size, int out_size,
+-                                           int in_sub, int out_sub)
+-{
+-    return src_size * ((double) out_size / in_size) *
+-           (1 << in_sub) / (1 << out_sub);
+-}
+-
+-static void cudascale_plan_passes(CUDAScalePassPlan *plan,
+-                                  int in_width, int in_height,
+-                                  int out_width, int out_height,
+-                                  int in_sub_x, int in_sub_y,
+-                                  int out_sub_x, int out_sub_y,
+-                                  int has_chroma)
+-{
+-    unsigned int x_planes = 0;
+-    unsigned int y_planes = 0;
+ 
+-    *plan = (CUDAScalePassPlan) {
+-        .dir = { CUDA_SCALE_DIR_NONE, CUDA_SCALE_DIR_NONE },
+-    };
+-
+-    if (cudascale_plane_needs_scale(in_width, out_width, 0, 0))
+-        x_planes |= CUDA_SCALE_PLANE_PRIMARY;
+-    if (cudascale_plane_needs_scale(in_height, out_height, 0, 0))
+-        y_planes |= CUDA_SCALE_PLANE_PRIMARY;
+-
+-    if (has_chroma) {
+-        if (cudascale_plane_needs_scale(in_width, out_width,
+-                                        in_sub_x, out_sub_x))
+-            x_planes |= CUDA_SCALE_PLANE_CHROMA;
+-        if (cudascale_plane_needs_scale(in_height, out_height,
+-                                        in_sub_y, out_sub_y))
+-            y_planes |= CUDA_SCALE_PLANE_CHROMA;
+-    }
+-
+-    plan->x_planes = x_planes;
+-    plan->y_planes = y_planes;
+-
+-    if (x_planes && y_planes) {
+-        plan->dir[FILTER_TMP] = CUDA_SCALE_DIR_X;
+-        plan->dir[FILTER_OUT] = CUDA_SCALE_DIR_Y;
+-    } else if (x_planes) {
+-        plan->dir[FILTER_OUT] = CUDA_SCALE_DIR_X;
+-    } else if (y_planes) {
+-        plan->dir[FILTER_OUT] = CUDA_SCALE_DIR_Y;
+-    }
+-}
 +    CUdeviceptr dither_buffer;
 +    CUtexObject dither_tex;
- } CUDAScaleContext;
++} CUDAScaleContext;
  
  static av_cold int cudascale_init(AVFilterContext *ctx)
-@@ -176,27 +143,6 @@ static av_cold int cudascale_init(AVFilt
+ {
+@@ -277,37 +143,6 @@ static av_cold int cudascale_init(AVFilt
      return 0;
  }
  
@@ -487,18 +556,26 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    memset(t, 0, sizeof(*t));
 -}
 -
+-static void filter_set_uninit(CudaFunctions *cu, CUDAScaleFilterSet *set)
+-{
+-    cuda_tex_uninit(cu, &set->inter_tex);
+-    for (int i = 0; i < FF_ARRAY_ELEMS(set->filters); i++) {
+-        filter_uninit(cu, &set->filters[i]);
+-        filter_uninit(cu, &set->filters_uv[i]);
+-    }
+-    memset(set, 0, sizeof(*set));
+-}
+-
  static av_cold void cudascale_uninit(AVFilterContext *ctx)
  {
      CUDAScaleContext *s = ctx->priv;
-@@ -206,18 +152,18 @@ static av_cold void cudascale_uninit(AVF
+@@ -317,14 +152,18 @@ static av_cold void cudascale_uninit(AVF
          CUcontext dummy;
  
          CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
 -
--        cuda_tex_uninit(cu, &s->inter_tex);
--        for (int i = 0; i < FF_ARRAY_ELEMS(s->filters); i++) {
--            filter_uninit(cu, &s->filters[i]);
--            filter_uninit(cu, &s->filters_uv[i]);
+-        filter_set_uninit(cu, &s->filter_set);
+-
 +        if (s->dither_tex) {
 +            CHECK_CU(cu->cuTexObjectDestroy(s->dither_tex));
 +            s->dither_tex = 0;
@@ -506,8 +583,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 +        if (s->dither_buffer) {
 +            CHECK_CU(cu->cuMemFree(s->dither_buffer));
 +            s->dither_buffer = 0;
-         }
--
++        }
          if (s->cu_module) {
              CHECK_CU(cu->cuModuleUnload(s->cu_module));
              s->cu_module = NULL;
@@ -516,18 +592,19 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
          CHECK_CU(cu->cuCtxPopCurrent(&dummy));
      }
  
-@@ -263,69 +209,6 @@ fail:
+@@ -370,75 +209,6 @@ fail:
      return ret;
  }
  
--static av_cold int inter_buf_init(AVFilterContext *ctx, int out_width, int in_height)
+-static int inter_buf_init(AVFilterContext *ctx, CUDATex *tex,
+-                          int out_width, int in_height,
+-                          unsigned int planes)
 -{
 -    CUDAScaleContext *s = ctx->priv;
 -    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
 -    int ret = 0;
 -
--    cuda_tex_uninit(cu, &s->inter_tex);
--    s->inter_tex = (CUDATex) {
+-    *tex = (CUDATex) {
 -        .width          = out_width,
 -        .height         = in_height,
 -        .crop_width     = out_width,
@@ -538,20 +615,25 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -
 -    for (int i = 0; i < s->in_planes; i++) {
 -        const int is_chroma = i == 1 || i == 2;
--        const int sub_x   = is_chroma ? s->inter_tex.log2_chroma_w : 0;
--        const int sub_y   = is_chroma ? s->inter_tex.log2_chroma_h : 0;
+-        const unsigned int plane = is_chroma ? CUDA_SCALE_PLANE_CHROMA :
+-                                               CUDA_SCALE_PLANE_PRIMARY;
+-        const int sub_x   = is_chroma ? tex->log2_chroma_w : 0;
+-        const int sub_y   = is_chroma ? tex->log2_chroma_h : 0;
 -        const int plane_w = AV_CEIL_RSHIFT(out_width, sub_x);
 -        const int plane_h = AV_CEIL_RSHIFT(in_height, sub_y);
 -        const int sizeof_pixel = (s->in_plane_depths[i] <= 8 ? 1 : 2) *
 -                                  s->in_plane_channels[i];
 -
+-        if (!(planes & plane))
+-            continue;
+-
 -        size_t pitch;
--        ret = CHECK_CU(cu->cuMemAllocPitch(&s->inter_tex.data[i], &pitch,
+-        ret = CHECK_CU(cu->cuMemAllocPitch(&tex->data[i], &pitch,
 -                                           (size_t) plane_w * sizeof_pixel,
 -                                           plane_h, 16));
 -        if (ret < 0)
 -            goto fail;
--        s->inter_tex.linesize[i] = pitch;
+-        tex->linesize[i] = pitch;
 -
 -        CUDA_TEXTURE_DESC tex_desc = {
 -            /* inter tex is always read as float */
@@ -564,13 +646,13 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -                                  CU_AD_FORMAT_UNSIGNED_INT8 :
 -                                  CU_AD_FORMAT_UNSIGNED_INT16,
 -            .res.pitch2D.numChannels  = s->in_plane_channels[i],
--            .res.pitch2D.devPtr       = s->inter_tex.data[i],
+-            .res.pitch2D.devPtr       = tex->data[i],
 -            .res.pitch2D.pitchInBytes = pitch,
 -            .res.pitch2D.width        = plane_w,
 -            .res.pitch2D.height       = plane_h,
 -        };
 -
--        ret = CHECK_CU(cu->cuTexObjectCreate(&s->inter_tex.tex[i], &res_desc,
+-        ret = CHECK_CU(cu->cuTexObjectCreate(&tex->tex[i], &res_desc,
 -                                             &tex_desc, NULL));
 -        if (ret < 0)
 -            goto fail;
@@ -579,28 +661,59 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    return 0;
 -
 -fail:
--    cuda_tex_uninit(cu, &s->inter_tex);
+-    cuda_tex_uninit(cu, tex);
 -    return ret;
 -}
 -
  static int format_is_supported(enum AVPixelFormat fmt)
  {
      for (int i = 0; i < FF_ARRAY_ELEMS(supported_formats); i++)
-@@ -417,13 +300,6 @@ static av_cold int init_processing_chain
+@@ -515,12 +285,11 @@ static av_cold int init_processing_chain
+     }
+ 
+     set_format_info(ctx, in_format, out_format);
++
+     if (s->passthrough && in_width == out_width && in_height == out_height && in_format == out_format) {
+         s->frames_ctx = av_buffer_ref(inl->hw_frames_ctx);
+         if (!s->frames_ctx)
+             return AVERROR(ENOMEM);
+-
+-        s->use_filters = 0;
+     } else {
+         s->passthrough = 0;
+ 
+@@ -529,29 +298,8 @@ static av_cold int init_processing_chain
+             return ret;
+ 
          if (in_width == out_width && in_height == out_height &&
-             in_format == out_format && s->interp_algo == INTERP_ALGO_DEFAULT)
+-            in_format == out_format && s->interp_algo == INTERP_ALGO_DEFAULT &&
+-            s->use_filters_opt != 1)
++            in_format == out_format && s->interp_algo == INTERP_ALGO_DEFAULT)
              s->interp_algo = INTERP_ALGO_NEAREST;
 -
 -        if (s->interp_algo == INTERP_ALGO_NEAREST) {
 -            s->use_filters = 0;
--        } else if (s->use_filters < 0 && (out_width < in_width || out_height < in_height))
--            s->use_filters = 1; /* downscaling; needed for anti-aliasing */
--        else if (s->use_filters < 0)
--            s->use_filters = 0;
+-        } else if (s->use_filters_opt >= 0) {
+-            s->use_filters = s->use_filters_opt;
+-        } else {
+-            s->use_filters = cudascale_plane_is_downscaled(in_width, out_width,
+-                                                            0, 0) ||
+-                             cudascale_plane_is_downscaled(in_height, out_height,
+-                                                           0, 0) ||
+-                             (s->in_planes > 1 && s->out_planes > 1 &&
+-                              (cudascale_plane_is_downscaled(
+-                                   in_width, out_width,
+-                                   s->in_desc->log2_chroma_w,
+-                                   s->out_desc->log2_chroma_w) ||
+-                               cudascale_plane_is_downscaled(
+-                                   in_height, out_height,
+-                                   s->in_desc->log2_chroma_h,
+-                                   s->out_desc->log2_chroma_h)));
+-        }
      }
  
      outl->hw_frames_ctx = av_buffer_ref(s->frames_ctx);
-@@ -433,6 +309,67 @@ static av_cold int init_processing_chain
+@@ -561,6 +309,67 @@ static av_cold int init_processing_chain
      return 0;
  }
  
@@ -668,112 +781,133 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
  static av_cold int cudascale_load_functions(AVFilterContext *ctx)
  {
      CUDAScaleContext *s = ctx->priv;
-@@ -449,40 +386,31 @@ static av_cold int cudascale_load_functi
+@@ -572,34 +381,32 @@ static av_cold int cudascale_load_functi
+     const char *in_fmt_name = get_format_name(s->in_fmt);
+     const char *out_fmt_name = get_format_name(s->out_fmt);
+ 
+-    const char *fixed_infix;
+-    int fixed_use_linear;
+-    int fixed_as_integer;
++    const char *function_infix = "";
+ 
      extern const unsigned char ff_vf_scale_cuda_ptx_data[];
      extern const unsigned int ff_vf_scale_cuda_ptx_len;
  
--    if (s->use_filters) {
--        /* Final pass is always vertical unless not vertically scaling */
--        AVFilterLink  *inlink = ctx->inputs[0];
--        AVFilterLink *outlink = ctx->outputs[0];
--        function_infix = inlink->h == outlink->h ? "Generic_h" : "Generic_v";
+-    switch (s->interp_algo) {
 +    switch(s->interp_algo) {
-+    case INTERP_ALGO_NEAREST:
+     case INTERP_ALGO_NEAREST:
+-        fixed_infix = "Nearest";
+-        fixed_use_linear = 0;
+-        fixed_as_integer = 1;
 +        function_infix = "Nearest";
 +        s->interp_use_linear = 0;
 +        s->interp_as_integer = 1;
-+        break;
-+    case INTERP_ALGO_BILINEAR:
+         break;
+     case INTERP_ALGO_BILINEAR:
+-        fixed_infix = "Bilinear";
+-        fixed_use_linear = 1;
+-        fixed_as_integer = 1;
 +        function_infix = "Bilinear";
 +        s->interp_use_linear = 1;
 +        s->interp_as_integer = 1;
-+        break;
-+    case INTERP_ALGO_DEFAULT:
-+    case INTERP_ALGO_BICUBIC:
+         break;
+     case INTERP_ALGO_DEFAULT:
+     case INTERP_ALGO_BICUBIC:
+-        fixed_infix = "Bicubic";
+-        fixed_use_linear = 0;
+-        fixed_as_integer = 0;
 +        function_infix = "Bicubic";
-         s->interp_use_linear = 0;
-         s->interp_as_integer = 0;
--    } else {
--        switch(s->interp_algo) {
--        case INTERP_ALGO_NEAREST:
--            function_infix = "Nearest";
--            s->interp_use_linear = 0;
--            s->interp_as_integer = 1;
--            break;
--        case INTERP_ALGO_BILINEAR:
--            function_infix = "Bilinear";
--            s->interp_use_linear = 1;
--            s->interp_as_integer = 1;
--            break;
--        case INTERP_ALGO_DEFAULT:
--        case INTERP_ALGO_BICUBIC:
--            function_infix = "Bicubic";
--            s->interp_use_linear = 0;
--            s->interp_as_integer = 0;
--            break;
--        case INTERP_ALGO_LANCZOS:
--            function_infix = "Lanczos";
--            s->interp_use_linear = 0;
--            s->interp_as_integer = 0;
--            break;
--        default:
--            av_log(ctx, AV_LOG_ERROR, "Unknown interpolation algorithm\n");
--            return AVERROR_BUG;
--        }
-+        break;
-+    case INTERP_ALGO_LANCZOS:
++        s->interp_use_linear = 0;
++        s->interp_as_integer = 0;
+         break;
+     case INTERP_ALGO_LANCZOS:
+-        fixed_infix = "Lanczos";
+-        fixed_use_linear = 0;
+-        fixed_as_integer = 0;
 +        function_infix = "Lanczos";
 +        s->interp_use_linear = 0;
 +        s->interp_as_integer = 0;
-+        break;
-+    default:
-+        av_log(ctx, AV_LOG_ERROR, "Unknown interpolation algorithm\n");
-+        return AVERROR_BUG;
-     }
- 
-     ret = CHECK_CU(cu->cuCtxPushCurrent(cuda_ctx));
-@@ -495,7 +423,7 @@ static av_cold int cudascale_load_functi
-         goto fail;
- 
-     snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s", function_infix, in_fmt_name, out_fmt_name);
--    ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func[FILTER_OUT], s->cu_module, buf));
-+    ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func, s->cu_module, buf));
-     if (ret < 0) {
-         av_log(ctx, AV_LOG_FATAL, "Unsupported conversion: %s -> %s\n", in_fmt_name, out_fmt_name);
-         ret = AVERROR(ENOSYS);
-@@ -504,179 +432,17 @@ static av_cold int cudascale_load_functi
-     av_log(ctx, AV_LOG_DEBUG, "Luma filter: %s (%s -> %s)\n", buf, av_get_pix_fmt_name(s->in_fmt), av_get_pix_fmt_name(s->out_fmt));
- 
-     snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s_uv", function_infix, in_fmt_name, out_fmt_name);
--    ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_uv[FILTER_OUT], s->cu_module, buf));
-+    ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_uv, s->cu_module, buf));
+         break;
+     default:
+         av_log(ctx, AV_LOG_ERROR, "Unknown interpolation algorithm\n");
+@@ -615,321 +422,24 @@ static av_cold int cudascale_load_functi
      if (ret < 0)
          goto fail;
-     av_log(ctx, AV_LOG_DEBUG, "Chroma filter: %s (%s -> %s)\n", buf, av_get_pix_fmt_name(s->in_fmt), av_get_pix_fmt_name(s->out_fmt));
  
 -    if (s->use_filters) {
--        /* Intermediate pass is always horizontal */
--        snprintf(buf, sizeof(buf), "Subsample_Generic_h_%s_%s", in_fmt_name, in_fmt_name);
--        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func[FILTER_TMP], s->cu_module, buf));
--        if (ret < 0)
--            goto fail;
+-        static const char *const infix[] = { "Generic_h", "Generic_v" };
+-        const char *tmp_infix = "Generic_h";
 -
--        snprintf(buf, sizeof(buf), "Subsample_Generic_h_%s_%s_uv", in_fmt_name, in_fmt_name);
--        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_uv[FILTER_TMP], s->cu_module, buf));
+-        s->interp_use_linear = 0;
+-        s->interp_as_integer = 0;
+-
+-        for (int dir = CUDA_SCALE_DIR_X; dir <= CUDA_SCALE_DIR_Y; dir++) {
+-            snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s",
+-                     infix[dir], in_fmt_name, out_fmt_name);
+-            ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_out[dir],
+-                                                   s->cu_module, buf));
+-            if (ret < 0)
+-                goto unsupported;
+-
+-            snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s_uv",
+-                     infix[dir], in_fmt_name, out_fmt_name);
+-            ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_out_uv[dir],
+-                                                   s->cu_module, buf));
+-            if (ret < 0)
+-                goto unsupported;
+-        }
+-
+-        snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s", tmp_infix,
+-                 in_fmt_name, in_fmt_name);
+-        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_tmp,
+-                                               s->cu_module, buf));
 -        if (ret < 0)
--            goto fail;
+-            goto unsupported;
+-
+-        if (s->in_planes > 1) {
+-            snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s_uv", tmp_infix,
+-                     in_fmt_name, in_fmt_name);
+-            ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_tmp_uv,
+-                                                   s->cu_module, buf));
+-            if (ret < 0)
+-                goto unsupported;
+-        }
+-    } else {
+-        s->interp_use_linear = fixed_use_linear;
+-        s->interp_as_integer = fixed_as_integer;
+-
+-        snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s", fixed_infix,
+-                 in_fmt_name, out_fmt_name);
+-        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_fixed,
+-                                               s->cu_module, buf));
+-        if (ret < 0)
+-            goto unsupported;
+-
+-        snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s_uv", fixed_infix,
+-                 in_fmt_name, out_fmt_name);
+-        ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_fixed_uv,
+-                                               s->cu_module, buf));
+-        if (ret < 0)
+-            goto unsupported;
 -    }
 -
- fail:
-     CHECK_CU(cu->cuCtxPopCurrent(&dummy));
- 
-     return ret;
- }
- 
--static av_cold int cudascale_filter_init(AVFilterContext *ctx,
--                                         CUDAScaleFilter *f,
--                                         int src_size, int dst_size,
--                                         double virtual_size)
+-    goto fail;
+-
+-unsupported:
+-    av_log(ctx, AV_LOG_FATAL, "Unsupported conversion: %s -> %s\n",
+-           in_fmt_name, out_fmt_name);
+-    ret = AVERROR(ENOSYS);
+-
+-fail:
+-    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
+-
+-    return ret;
+-}
+-
+-static int cudascale_filter_init(AVFilterContext *ctx,
+-                                 CUDAScaleFilter *f,
+-                                 int src_size, int dst_size,
+-                                 double virtual_size, int needs_scale)
 -{
 -    CUDAScaleContext *s = ctx->priv;
 -    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
@@ -785,22 +919,29 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -        .virtual_size  = virtual_size,
 -    };
 -
--    switch (s->interp_algo) {
--    case INTERP_ALGO_NEAREST:  return 0; /* no weights needed */
--    case INTERP_ALGO_BILINEAR: params.scaler = SWS_SCALE_BILINEAR; break;
--    case INTERP_ALGO_LANCZOS:  params.scaler = SWS_SCALE_LANCZOS;  break;
--    case INTERP_ALGO_DEFAULT:
--    case INTERP_ALGO_BICUBIC:
--        params.scaler = SWS_SCALE_BICUBIC;
--        params.scaler_params[0] = params.scaler_params[1] = 0.0;
--        if (s->param != SCALE_CUDA_PARAM_DEFAULT)
--            params.scaler_params[1] = s->param;
--        break;
+-    if (!needs_scale) {
+-        params.scaler = SWS_SCALE_POINT;
+-        params.virtual_size = 0.0;
+-    } else {
+-        switch (s->interp_algo) {
+-        case INTERP_ALGO_NEAREST:  return 0; /* no weights needed */
+-        case INTERP_ALGO_BILINEAR: params.scaler = SWS_SCALE_BILINEAR; break;
+-        case INTERP_ALGO_LANCZOS:  params.scaler = SWS_SCALE_LANCZOS;  break;
+-        case INTERP_ALGO_DEFAULT:
+-        case INTERP_ALGO_BICUBIC:
+-            params.scaler = SWS_SCALE_BICUBIC;
+-            params.scaler_params[0] = params.scaler_params[1] = 0.0;
+-            if (s->param != SCALE_CUDA_PARAM_DEFAULT)
+-                params.scaler_params[1] = s->param;
+-            break;
+-        }
 -    }
 -
 -    SwsFilterWeights *weights = NULL;
 -    int ret = ff_sws_filter_generate(ctx, &params, &weights);
--    if (ret < 0) {
++    snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s", function_infix, in_fmt_name, out_fmt_name);
++    ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func, s->cu_module, buf));
+     if (ret < 0) {
 -        if (ret == AVERROR(ENOTSUP)) {
 -            av_log(ctx, AV_LOG_ERROR, "Filter size exceeds the maximum "
 -                   "currently supported by the CUDA scaler (%d).\n",
@@ -812,8 +953,10 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    float *tmp = av_malloc_array(weights->num_weights, sizeof(*tmp));
 -    if (!tmp) {
 -        ret = AVERROR(ENOMEM);
--        goto fail;
--    }
++        av_log(ctx, AV_LOG_FATAL, "Unsupported conversion: %s -> %s\n", in_fmt_name, out_fmt_name);
++        ret = AVERROR(ENOSYS);
+         goto fail;
+     }
 -    for (size_t i = 0; i < weights->num_weights; i++)
 -        tmp[i] = weights->weights[i] / (float) SWS_FILTER_SCALE;
 -
@@ -827,11 +970,14 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    ret = CHECK_CU(cu->cuMemcpyHtoD(f->weights, tmp, weights_size));
 -    if (ret < 0)
 -        goto fail;
--
++    av_log(ctx, AV_LOG_DEBUG, "Luma filter: %s (%s -> %s)\n", buf, av_get_pix_fmt_name(s->in_fmt), av_get_pix_fmt_name(s->out_fmt));
+ 
 -    const size_t offsets_size = dst_size * sizeof(*weights->offsets);
 -    ret = CHECK_CU(cu->cuMemAlloc(&f->offsets, offsets_size));
--    if (ret < 0)
--        goto fail;
++    snprintf(buf, sizeof(buf), "Subsample_%s_%s_%s_uv", function_infix, in_fmt_name, out_fmt_name);
++    ret = CHECK_CU(cu->cuModuleGetFunction(&s->cu_func_uv, s->cu_module, buf));
+     if (ret < 0)
+         goto fail;
 -    ret = CHECK_CU(cu->cuMemcpyHtoD(f->offsets, weights->offsets, offsets_size));
 -    if (ret < 0)
 -        goto fail;
@@ -840,20 +986,21 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -           f->filter_size, weights->name, src_size, dst_size);
 -
 -    ret = 0;
--
--fail:
++    av_log(ctx, AV_LOG_DEBUG, "Chroma filter: %s (%s -> %s)\n", buf, av_get_pix_fmt_name(s->in_fmt), av_get_pix_fmt_name(s->out_fmt));
+ 
+ fail:
 -    av_free(tmp);
 -    av_refstruct_unref(&weights);
 -    return ret;
 -}
 -
--static av_cold int cudascale_setup_filters(AVFilterContext *ctx)
+-static int cudascale_filter_set_init(AVFilterContext *ctx,
+-                                     CUDAScaleFilterSet *set,
+-                                     int in_width, int in_height,
+-                                     int normalize_crop)
 -{
 -    CUDAScaleContext *s = ctx->priv;
--    AVFilterLink  *inlink = ctx->inputs[0];
 -    AVFilterLink *outlink = ctx->outputs[0];
--    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
--    CUcontext dummy;
 -    int ret;
 -
 -    const int in_sub_x  = s->in_desc->log2_chroma_w;
@@ -861,68 +1008,160 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    const int out_sub_x = s->out_desc->log2_chroma_w;
 -    const int out_sub_y = s->out_desc->log2_chroma_h;
 -
--    ret = CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
--    if (ret < 0)
--        return ret;
+-    const int has_chroma = s->in_planes > 1 && s->out_planes > 1;
+-    const unsigned int all_planes = CUDA_SCALE_PLANE_PRIMARY |
+-                                    (has_chroma ? CUDA_SCALE_PLANE_CHROMA : 0);
+-    int pass_x, pass_y;
 -
--    int pass_x = -1, pass_y = -1;
--    if (inlink->w != outlink->w && inlink->h != outlink->h) {
--        /* Always perform the horizontal scaling pass first */
--        pass_x = FILTER_TMP;
--        pass_y = FILTER_OUT;
--    } else if (inlink->w != outlink->w) {
--        pass_x = FILTER_OUT;
--    } else if (inlink->h != outlink->h) {
--        pass_y = FILTER_OUT;
--    }
+-    set->in_width       = in_width;
+-    set->in_height      = in_height;
+-    set->normalize_crop = normalize_crop;
+-
+-    cudascale_plan_passes(&set->pass_plan,
+-                          in_width, in_height, outlink->w, outlink->h,
+-                          in_sub_x, in_sub_y, out_sub_x, out_sub_y,
+-                          has_chroma);
+-
+-    /* The generic path also handles non-scaling copies and format
+-     * conversions with a one-tap horizontal filter. */
+-    if (set->pass_plan.dir[FILTER_OUT] == CUDA_SCALE_DIR_NONE)
+-        set->pass_plan.dir[FILTER_OUT] = CUDA_SCALE_DIR_X;
+-
+-    pass_x = set->pass_plan.dir[FILTER_TMP] == CUDA_SCALE_DIR_X ?
+-             FILTER_TMP :
+-             set->pass_plan.dir[FILTER_OUT] == CUDA_SCALE_DIR_X ?
+-             FILTER_OUT : -1;
+-    pass_y = set->pass_plan.dir[FILTER_OUT] == CUDA_SCALE_DIR_Y ?
+-             FILTER_OUT : -1;
 -
 -    if (pass_x >= 0) {
--        ret = cudascale_filter_init(ctx, &s->filters[pass_x],
--                                    inlink->w, outlink->w, 0.0);
--        if (ret < 0)
--            goto fail;
--        if (s->in_planes > 1) {
--            const int src_size = AV_CEIL_RSHIFT(inlink->w,  in_sub_x);
+-        const unsigned int planes = pass_x == FILTER_TMP ?
+-                                    (normalize_crop ? all_planes :
+-                                                      set->pass_plan.x_planes) :
+-                                    all_planes;
+-
+-        if (pass_x == FILTER_TMP)
+-            set->tmp_planes = planes;
+-
+-        if (planes & CUDA_SCALE_PLANE_PRIMARY) {
+-            ret = cudascale_filter_init(ctx, &set->filters[pass_x],
+-                                        in_width, outlink->w, 0.0,
+-                                        !!(set->pass_plan.x_planes &
+-                                           CUDA_SCALE_PLANE_PRIMARY));
+-            if (ret < 0)
+-                goto fail;
+-        }
+-        if (planes & CUDA_SCALE_PLANE_CHROMA) {
+-            const int src_size = AV_CEIL_RSHIFT(in_width,  in_sub_x);
 -            const int dst_size = AV_CEIL_RSHIFT(outlink->w, out_sub_x);
--            const double virtual_size = (double) outlink->w / (1 << out_sub_x);
--            ret = cudascale_filter_init(ctx, &s->filters_uv[pass_x],
--                                        src_size, dst_size, virtual_size);
+-            const double virtual_size = cudascale_plane_virtual_size(
+-                src_size, in_width, outlink->w, in_sub_x, out_sub_x);
+-            ret = cudascale_filter_init(ctx, &set->filters_uv[pass_x],
+-                                        src_size, dst_size, virtual_size,
+-                                        !!(set->pass_plan.x_planes &
+-                                           CUDA_SCALE_PLANE_CHROMA));
 -            if (ret < 0)
 -                goto fail;
 -        }
 -    }
 -
 -    if (pass_y >= 0) {
--        ret = cudascale_filter_init(ctx, &s->filters[pass_y],
--                                    inlink->h, outlink->h, 0.0);
+-        ret = cudascale_filter_init(ctx, &set->filters[pass_y],
+-                                    in_height, outlink->h, 0.0,
+-                                    !!(set->pass_plan.y_planes &
+-                                       CUDA_SCALE_PLANE_PRIMARY));
 -        if (ret < 0)
 -            goto fail;
--        if (s->in_planes > 1) {
--            const int src_size = AV_CEIL_RSHIFT(inlink->h,  in_sub_y);
+-        if (all_planes & CUDA_SCALE_PLANE_CHROMA) {
+-            const int src_size = AV_CEIL_RSHIFT(in_height,  in_sub_y);
 -            const int dst_size = AV_CEIL_RSHIFT(outlink->h, out_sub_y);
--            const double virtual_size = (double) outlink->h / (1 << out_sub_y);
--            ret = cudascale_filter_init(ctx, &s->filters_uv[pass_y],
--                                        src_size, dst_size, virtual_size);
+-            const double virtual_size = cudascale_plane_virtual_size(
+-                src_size, in_height, outlink->h, in_sub_y, out_sub_y);
+-            ret = cudascale_filter_init(ctx, &set->filters_uv[pass_y],
+-                                        src_size, dst_size, virtual_size,
+-                                        !!(set->pass_plan.y_planes &
+-                                           CUDA_SCALE_PLANE_CHROMA));
 -            if (ret < 0)
 -                goto fail;
 -        }
 -    }
 -
--    ret = inter_buf_init(ctx, outlink->w, inlink->h);
--    if (ret < 0)
--        goto fail;
+-    if (pass_x == FILTER_TMP) {
+-        ret = inter_buf_init(ctx, &set->inter_tex,
+-                             outlink->w, in_height,
+-                             set->tmp_planes);
+-        if (ret < 0)
+-            goto fail;
+-    }
 -
 -    ret = 0;
 -
 -fail:
--    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
 -    return ret;
 -}
 -
- static av_cold int cudascale_config_props(AVFilterLink *outlink)
- {
-     AVFilterContext *ctx = outlink->src;
-@@ -719,6 +485,11 @@ static av_cold int cudascale_config_prop
+-static int cudascale_prepare_filter_set(AVFilterContext *ctx,
+-                                        int in_width, int in_height,
+-                                        int normalize_crop)
+-{
+-    CUDAScaleContext *s = ctx->priv;
+-    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
+-    CUDAScaleFilterSet next = { 0 };
+-    CUDAScaleFilterSet old;
+-    int ret;
+-
+-    if (s->filter_set.in_width == in_width &&
+-        s->filter_set.in_height == in_height &&
+-        s->filter_set.normalize_crop == normalize_crop)
+-        return 0;
+-
+-    ret = cudascale_filter_set_init(ctx, &next, in_width, in_height,
+-                                    normalize_crop);
+-    if (ret < 0)
+-        goto fail;
+-
+-    if (s->filter_set.in_width) {
+-        /* Queued kernels may still reference the active LUTs and texture. */
+-        ret = CHECK_CU(cu->cuStreamSynchronize(s->cu_stream));
+-        if (ret < 0)
+-            goto fail;
+-    }
+-
+-    old = s->filter_set;
+-    s->filter_set = next;
+-    memset(&next, 0, sizeof(next));
+-    filter_set_uninit(cu, &old);
+-
+-    av_log(ctx, AV_LOG_VERBOSE,
+-           "Prepared generic filters for visible input %dx%d%s\n",
+-           in_width, in_height, normalize_crop ? " (cropped)" : "");
+-    return 0;
+-
+-fail:
+-    filter_set_uninit(cu, &next);
+-    return ret;
+-}
+-
+-static av_cold int cudascale_setup_filters(AVFilterContext *ctx,
+-                                           int in_width, int in_height)
+-{
+-    CUDAScaleContext *s = ctx->priv;
+-    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
+-    CUcontext dummy;
+-    int ret;
+-
+-    ret = CHECK_CU(cu->cuCtxPushCurrent(s->hwctx->cuda_ctx));
+-    if (ret < 0)
+-        return ret;
+-
+-    ret = cudascale_prepare_filter_set(ctx, in_width, in_height, 0);
+-
+     CHECK_CU(cu->cuCtxPopCurrent(&dummy));
++
+     return ret;
+ }
+ 
+@@ -978,6 +488,11 @@ static av_cold int cudascale_config_prop
      s->hwctx = device_hwctx;
      s->cu_stream = s->hwctx->stream;
  
@@ -934,12 +1173,12 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
      if (s->reset_sar)
          outlink->sample_aspect_ratio = (AVRational){1, 1};
      else if (inlink->sample_aspect_ratio.num) {
-@@ -734,12 +505,6 @@ static av_cold int cudascale_config_prop
+@@ -993,12 +508,6 @@ static av_cold int cudascale_config_prop
             outlink->w, outlink->h, av_get_pix_fmt_name(s->out_fmt),
             s->passthrough ? " (passthrough)" : "");
  
 -    if (s->use_filters) {
--        ret = cudascale_setup_filters(ctx);
+-        ret = cudascale_setup_filters(ctx, inlink->w, inlink->h);
 -        if (ret < 0)
 -            return ret;
 -    }
@@ -947,14 +1186,44 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
      ret = cudascale_load_functions(ctx);
      if (ret < 0)
          return ret;
-@@ -750,75 +515,9 @@ fail:
+@@ -1009,105 +518,9 @@ fail:
      return ret;
  }
  
+-static int cudascale_frame_geometry(AVFilterContext *ctx, const AVFrame *frame,
+-                                    int *width, int *height,
+-                                    int *normalize_crop)
+-{
+-    AVFilterLink *inlink = ctx->inputs[0];
+-    size_t frame_width, frame_height;
+-
+-    if (frame->width <= 0 || frame->height <= 0) {
+-        av_log(ctx, AV_LOG_ERROR, "Invalid crop rectangle\n");
+-        return AVERROR(EINVAL);
+-    }
+-
+-    frame_width  = frame->width;
+-    frame_height = frame->height;
+-    if (frame->crop_left >= frame_width ||
+-        frame->crop_right >= frame_width - frame->crop_left ||
+-        frame->crop_top >= frame_height ||
+-        frame->crop_bottom >= frame_height - frame->crop_top) {
+-        av_log(ctx, AV_LOG_ERROR, "Invalid crop rectangle\n");
+-        return AVERROR(EINVAL);
+-    }
+-
+-    *width  = (int)(frame_width  - frame->crop_left - frame->crop_right);
+-    *height = (int)(frame_height - frame->crop_top  - frame->crop_bottom);
+-    *normalize_crop = frame->crop_left || frame->crop_top ||
+-                      *width != inlink->w || *height != inlink->h;
+-
+-    return 0;
+-}
+-
 -/* if depths/channels are NULL, only maps pointers without creating textures */
 -static int cuda_tex_map_frame(AVFilterContext *ctx, const AVFrame *frame,
 -                              const int depths[4], const int channels[4],
--                              CUDATex *tex)
+-                              CUDATex *tex, int use_linear, int as_integer)
 -{
 -    CUDAScaleContext *s = ctx->priv;
 -    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
@@ -983,10 +1252,10 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -            continue;
 -
 -        CUDA_TEXTURE_DESC tex_desc = {
--            .filterMode = s->interp_use_linear ?
+-            .filterMode = use_linear ?
 -                          CU_TR_FILTER_MODE_LINEAR :
 -                          CU_TR_FILTER_MODE_POINT,
--            .flags = s->interp_as_integer ? CU_TRSF_READ_AS_INTEGER : 0,
+-            .flags = as_integer ? CU_TRSF_READ_AS_INTEGER : 0,
 -        };
 -
 -        const int is_chroma = i == 1 || i == 2;
@@ -1025,7 +1294,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
  {
      CUDAScaleContext *s = ctx->priv;
      CudaFunctions *cu = s->hwctx->internal->cuda_dl;
-@@ -826,10 +525,10 @@ static int call_resize_kernel(AVFilterCo
+@@ -1115,10 +528,10 @@ static int call_resize_kernel(AVFilterCo
      CUDAScaleKernelParams params = {
          .src_tex = {src_tex[0], src_tex[1], src_tex[2], src_tex[3]},
          .dst = {
@@ -1040,10 +1309,15 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
          },
          .dst_width = dst_width,
          .dst_height = dst_height,
-@@ -840,14 +539,11 @@ static int call_resize_kernel(AVFilterCo
+@@ -1129,19 +542,11 @@ static int call_resize_kernel(AVFilterCo
          .src_height = src_height,
          .param = s->param,
          .mpeg_range = mpeg_range,
+-        /* Supported input formats use the same depth and shift for
+-         * every component. */
+-        .src_depth = s->in_desc->comp[0].depth,
+-        .src_storage_max = ((1U << s->in_desc->comp[0].depth) - 1) <<
+-                           s->in_desc->comp[0].shift,
 +        .dither_tex = s->dither_tex,
 +        .dither_size = (float)ff_fruit_dither_size,
 +        .dither_quantization = (float)((1 << s->out_desc->comp[0].depth) - 1)
@@ -1058,16 +1332,18 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
      void *args[] = { &params };
  
      return CHECK_CU(cu->cuLaunchKernel(func,
-@@ -855,79 +551,103 @@ static int call_resize_kernel(AVFilterCo
-                                        BLOCKX, BLOCKY, 1, 0, s->cu_stream, args, NULL));
+@@ -1150,123 +555,102 @@ static int call_resize_kernel(AVFilterCo
  }
  
--static int scalecuda_resize(AVFilterContext *ctx, int pass,
+ static int scalecuda_resize(AVFilterContext *ctx,
+-                            const CUDAScaleFilterSet *set, int pass,
 -                            const CUDATex *out, const CUDATex *in)
-+static int scalecuda_resize(AVFilterContext *ctx,
 +                            AVFrame *out, AVFrame *in)
  {
      CUDAScaleContext *s = ctx->priv;
+-    const CUDAScaleFilter *filter = NULL;
+-    const CUDAScaleFilter *filter_uv = NULL;
+-    CUfunction func, func_uv;
 +    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
 +    CUcontext dummy, cuda_ctx = s->hwctx->cuda_ctx;
 +    int i, ret;
@@ -1075,25 +1351,62 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 -    int ret;
  
 -    int out_planes = s->out_planes;
--    if (pass == FILTER_TMP)
+-    if (pass == FILTER_TMP) {
 -        out_planes = s->in_planes;
+-        func    = s->cu_func_tmp;
+-        func_uv = s->cu_func_tmp_uv;
+-    } else if (s->use_filters) {
+-        const int dir = set->pass_plan.dir[FILTER_OUT];
+-
+-        av_assert0(dir == CUDA_SCALE_DIR_X || dir == CUDA_SCALE_DIR_Y);
+-        func    = s->cu_func_out[dir];
+-        func_uv = s->cu_func_out_uv[dir];
+-    } else {
+-        func    = s->cu_func_fixed;
+-        func_uv = s->cu_func_fixed_uv;
+-    }
 +    CUtexObject tex[4] = { 0, 0, 0, 0 };
  
--    // scale primary plane(s). Usually Y (and A), or single plane of RGB frames.
--    ret = call_resize_kernel(ctx, s->cu_func[pass],
--                             in->tex, in->crop_left, in->crop_top,
--                             in->crop_width, in->crop_height,
--                             out->data, out->width, out->height,
--                             out->linesize[0], mpeg_range,
--                             &s->filters[pass]);
+-    if (s->use_filters) {
+-        filter    = &set->filters[pass];
+-        filter_uv = &set->filters_uv[pass];
+-    }
 +    int crop_width = (in->width - in->crop_right) - in->crop_left;
 +    int crop_height = (in->height - in->crop_bottom) - in->crop_top;
-+
-+    ret = CHECK_CU(cu->cuCtxPushCurrent(cuda_ctx));
-     if (ret < 0)
-         return ret;
  
--    if (out_planes > 1) {
+-    if (pass != FILTER_TMP ||
+-        (set->tmp_planes & CUDA_SCALE_PLANE_PRIMARY)) {
+-        // scale primary plane(s). Usually Y (and A), or single plane of RGB frames.
+-        ret = call_resize_kernel(ctx, func,
+-                                 in->tex, in->crop_left, in->crop_top,
+-                                 in->crop_width, in->crop_height,
+-                                 out->data, out->width, out->height,
+-                                 out->linesize[0], mpeg_range, filter);
+-        if (ret < 0)
+-            return ret;
+-    }
++    ret = CHECK_CU(cu->cuCtxPushCurrent(cuda_ctx));
++    if (ret < 0)
++        return ret;
+ 
+-    if (out_planes > 1 &&
+-        (pass != FILTER_TMP ||
+-         (set->tmp_planes & CUDA_SCALE_PLANE_CHROMA))) {
+-        // scale UV plane. Scale function sets both U and V plane, or singular interleaved plane.
+-        /* Match av_frame_apply_cropping(): subsampled plane origins round
+-         * down, while visible plane extents round up. */
+-        ret = call_resize_kernel(ctx, func_uv, in->tex,
+-                                 in->crop_left >> in->log2_chroma_w,
+-                                 in->crop_top  >> in->log2_chroma_h,
+-                                 AV_CEIL_RSHIFT(in->crop_width, in->log2_chroma_w),
+-                                 AV_CEIL_RSHIFT(in->crop_height, in->log2_chroma_h),
+-                                 out->data,
+-                                 AV_CEIL_RSHIFT(out->width, out->log2_chroma_w),
+-                                 AV_CEIL_RSHIFT(out->height, out->log2_chroma_h),
+-                                 out->linesize[1], mpeg_range, filter_uv);
+-        if (ret < 0)
+-            return ret;
+-    }
 +    for (i = 0; i < s->in_planes; i++) {
 +        CUDA_TEXTURE_DESC tex_desc = {
 +            .addressMode = { CU_TR_ADDRESS_MODE_CLAMP },
@@ -1102,7 +1415,9 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 +                          CU_TR_FILTER_MODE_POINT,
 +            .flags = s->interp_as_integer ? CU_TRSF_READ_AS_INTEGER : 0,
 +        };
-+
+ 
+-    return 0;
+-}
 +        CUDA_RESOURCE_DESC res_desc = {
 +            .resType = CU_RESOURCE_TYPE_PITCH2D,
 +            .res.pitch2D.format = s->in_plane_depths[i] <= 8 ?
@@ -1112,7 +1427,14 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 +            .res.pitch2D.pitchInBytes = in->linesize[i],
 +            .res.pitch2D.devPtr = (CUdeviceptr)in->data[i],
 +        };
-+
+ 
+-static int cudascale_scale(AVFilterContext *ctx, AVFrame *out, AVFrame *in,
+-                           int in_width, int in_height, int normalize_crop)
+-{
+-    CUDAScaleContext *s = ctx->priv;
+-    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
+-    AVFilterLink *outlink = ctx->outputs[0];
+-    int ret = 0;
 +        if (i == 1 || i == 2) {
 +            res_desc.res.pitch2D.width = AV_CEIL_RSHIFT(in->width, s->in_desc->log2_chroma_w);
 +            res_desc.res.pitch2D.height = AV_CEIL_RSHIFT(in->height, s->in_desc->log2_chroma_h);
@@ -1120,31 +1442,33 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 +            res_desc.res.pitch2D.width = in->width;
 +            res_desc.res.pitch2D.height = in->height;
 +        }
-+
+ 
+-    if (s->use_filters) {
+-        ret = cudascale_prepare_filter_set(ctx, in_width, in_height,
+-                                           normalize_crop);
 +        ret = CHECK_CU(cu->cuTexObjectCreate(&tex[i], &res_desc, &tex_desc, NULL));
-+        if (ret < 0)
+         if (ret < 0)
+-            return ret;
 +            goto exit;
-+    }
-+
+     }
+ 
+-    CUDATex in_tex = {0}, out_tex = {0};
+-    ret = cuda_tex_map_frame(ctx, in, s->in_plane_depths,
+-                             s->in_plane_channels, &in_tex,
+-                             s->interp_use_linear, s->interp_as_integer);
 +    // scale primary plane(s). Usually Y (and A), or single plane of RGB frames.
 +    ret = call_resize_kernel(ctx, s->cu_func,
 +                             tex, in->crop_left, in->crop_top, crop_width, crop_height,
 +                             out, out->width, out->height, out->linesize[0], mpeg_range);
-+    if (ret < 0)
+     if (ret < 0)
+-        goto fail;
 +        goto exit;
-+
+ 
+-    ret = cuda_tex_map_frame(ctx, s->frame, NULL, NULL, &out_tex, 0, 0);
+-    if (ret < 0)
+-        goto fail;
 +    if (s->out_planes > 1) {
-         // scale UV plane. Scale function sets both U and V plane, or singular interleaved plane.
--        ret = call_resize_kernel(ctx, s->cu_func_uv[pass], in->tex,
--                                 AV_CEIL_RSHIFT(in->crop_left, in->log2_chroma_w),
--                                 AV_CEIL_RSHIFT(in->crop_top, in->log2_chroma_h),
--                                 AV_CEIL_RSHIFT(in->crop_width, in->log2_chroma_w),
--                                 AV_CEIL_RSHIFT(in->crop_height, in->log2_chroma_h),
--                                 out->data,
--                                 AV_CEIL_RSHIFT(out->width, out->log2_chroma_w),
--                                 AV_CEIL_RSHIFT(out->height, out->log2_chroma_h),
--                                 out->linesize[1], mpeg_range,
--                                 &s->filters_uv[pass]);
++        // scale UV plane. Scale function sets both U and V plane, or singular interleaved plane.
 +        ret = call_resize_kernel(ctx, s->cu_func_uv, tex,
 +                                 AV_CEIL_RSHIFT(in->crop_left, s->in_desc->log2_chroma_w),
 +                                 AV_CEIL_RSHIFT(in->crop_top, s->in_desc->log2_chroma_h),
@@ -1154,51 +1478,46 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
 +                                 AV_CEIL_RSHIFT(out->width, s->out_desc->log2_chroma_w),
 +                                 AV_CEIL_RSHIFT(out->height, s->out_desc->log2_chroma_h),
 +                                 out->linesize[1], mpeg_range);
-         if (ret < 0)
--            return ret;
++        if (ret < 0)
 +            goto exit;
-     }
- 
--    return 0;
++    }
++
 +exit:
 +    for (i = 0; i < s->in_planes; i++)
 +        if (tex[i])
 +            CHECK_CU(cu->cuTexObjectDestroy(tex[i]));
-+
-+    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
-+
-+    return ret;
- }
  
- static int cudascale_scale(AVFilterContext *ctx, AVFrame *out, AVFrame *in)
- {
-     CUDAScaleContext *s = ctx->priv;
--    CudaFunctions *cu = s->hwctx->internal->cuda_dl;
-     AVFilterLink *outlink = ctx->outputs[0];
--    int ret = 0;
--
--    CUDATex in_tex = {0}, out_tex = {0};
--    ret = cuda_tex_map_frame(ctx, in, s->in_plane_depths, s->in_plane_channels, &in_tex);
--    if (ret < 0)
--        goto fail;
--
--    ret = cuda_tex_map_frame(ctx, s->frame, NULL, NULL, &out_tex);
--    if (ret < 0)
--        goto fail;
--
 -    const CUDATex *src = &in_tex;
--    if (s->use_filters) {
+-    CUDATex inter_tex;
+-    if (s->use_filters &&
+-        s->filter_set.pass_plan.dir[FILTER_TMP] != CUDA_SCALE_DIR_NONE) {
 -        /* Handle first pass separately */
--        s->inter_tex.color_range = in->color_range;
--        ret = scalecuda_resize(ctx, FILTER_TMP, &s->inter_tex, src);
+-        s->filter_set.inter_tex.color_range = in->color_range;
+-        inter_tex = s->filter_set.inter_tex;
+-        /* Reuse input textures for plane groups not touched by this pass. */
+-        for (int i = 0; i < s->in_planes; i++) {
+-            if (!inter_tex.tex[i])
+-                inter_tex.tex[i] = in_tex.tex[i];
+-        }
+-        ret = scalecuda_resize(ctx, &s->filter_set, FILTER_TMP,
+-                               &s->filter_set.inter_tex, src);
 -        if (ret < 0)
 -            goto fail;
--        src = &s->inter_tex;
+-        src = &inter_tex;
 -    }
++    CHECK_CU(cu->cuCtxPopCurrent(&dummy));
+ 
+-    ret = scalecuda_resize(ctx, &s->filter_set, FILTER_OUT, &out_tex, src);
++    return ret;
++}
++
++static int cudascale_scale(AVFilterContext *ctx, AVFrame *out, AVFrame *in)
++{
++    CUDAScaleContext *s = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
 +    AVFrame *src = in;
 +    int ret;
- 
--    ret = scalecuda_resize(ctx, FILTER_OUT, &out_tex, src);
++
 +    ret = scalecuda_resize(ctx, s->frame, src);
      if (ret < 0)
 -        goto fail;
@@ -1213,14 +1532,22 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
  
      av_frame_move_ref(out, s->frame);
      av_frame_move_ref(s->frame, s->tmp_frame);
-@@ -937,17 +657,14 @@ static int cudascale_scale(AVFilterConte
+@@ -1276,24 +660,14 @@ static int cudascale_scale(AVFilterConte
  
      ret = av_frame_copy_props(out, in);
      if (ret < 0)
 -        goto fail;
 +        return ret;
  
-     if (out->width != in->width || out->height != in->height) {
+-    out->crop_top    = 0;
+-    out->crop_bottom = 0;
+-    out->crop_left   = 0;
+-    out->crop_right  = 0;
+-
+-    if (in->crop_left || in->crop_right ||
+-        in->crop_top  || in->crop_bottom ||
+-        out->width != in_width || out->height != in_height) {
++    if (out->width != in->width || out->height != in->height) {
          av_frame_side_data_remove_by_props(&out->side_data, &out->nb_side_data,
                                             AV_SIDE_DATA_PROP_SIZE_DEPENDENT);
      }
@@ -1233,11 +1560,50 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.c
  }
  
  static int cudascale_filter_frame(AVFilterLink *link, AVFrame *in)
-@@ -1018,8 +735,6 @@ static const AVOption options[] = {
+@@ -1305,17 +679,11 @@ static int cudascale_filter_frame(AVFilt
+ 
+     AVFrame *out = NULL;
+     CUcontext dummy;
+-    int in_width, in_height, normalize_crop;
+     int ret = 0;
+ 
+     if (s->passthrough)
+         return ff_filter_frame(outlink, in);
+ 
+-    ret = cudascale_frame_geometry(ctx, in, &in_width, &in_height,
+-                                   &normalize_crop);
+-    if (ret < 0)
+-        goto fail;
+-
+     out = av_frame_alloc();
+     if (!out) {
+         ret = AVERROR(ENOMEM);
+@@ -1326,8 +694,7 @@ static int cudascale_filter_frame(AVFilt
+     if (ret < 0)
+         goto fail;
+ 
+-    ret = cudascale_scale(ctx, out, in, in_width, in_height,
+-                          normalize_crop);
++    ret = cudascale_scale(ctx, out, in);
+ 
+     CHECK_CU(cu->cuCtxPopCurrent(&dummy));
+     if (ret < 0)
+@@ -1337,8 +704,8 @@ static int cudascale_filter_frame(AVFilt
+         out->sample_aspect_ratio = (AVRational){1, 1};
+     } else {
+         av_reduce(&out->sample_aspect_ratio.num, &out->sample_aspect_ratio.den,
+-                  (int64_t)in->sample_aspect_ratio.num * outlink->h * in_width,
+-                  (int64_t)in->sample_aspect_ratio.den * outlink->w * in_height,
++                  (int64_t)in->sample_aspect_ratio.num * outlink->h * link->w,
++                  (int64_t)in->sample_aspect_ratio.den * outlink->w * link->h,
+                   INT_MAX);
+     }
+ 
+@@ -1371,8 +738,6 @@ static const AVOption options[] = {
          { "lanczos",  "lanczos",  0, AV_OPT_TYPE_CONST, { .i64 = INTERP_ALGO_LANCZOS  }, 0, 0, FLAGS, .unit = "interp_algo" },
      { "format", "Output video pixel format", OFFSET(format), AV_OPT_TYPE_PIXEL_FMT, { .i64 = AV_PIX_FMT_NONE }, INT_MIN, INT_MAX, .flags=FLAGS },
      { "passthrough", "Do not process frames at all if parameters match", OFFSET(passthrough), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, FLAGS },
--    { "use_filters", "Use generic filters instead of fixed function kernels", OFFSET(use_filters), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 1, FLAGS, .unit = "use_filters" },
+-    { "use_filters", "Use generic filters instead of fixed function kernels", OFFSET(use_filters_opt), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 1, FLAGS, .unit = "use_filters" },
 -        { "auto",    NULL,  0, AV_OPT_TYPE_CONST, {.i64 = -1}, 0, 0, FLAGS, .unit = "use_filters" },
      { "param", "Algorithm-Specific parameter", OFFSET(param), AV_OPT_TYPE_FLOAT, { .dbl = SCALE_CUDA_PARAM_DEFAULT }, -FLT_MAX, FLT_MAX, FLAGS },
      { "force_original_aspect_ratio", "decrease or increase w/h if necessary to keep the original AR", OFFSET(force_original_aspect_ratio), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, SCALE_FORCE_OAR_NB-1, FLAGS, .unit = "force_oar" },
@@ -1246,11 +1612,12 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
 ===================================================================
 --- FFmpeg.orig/libavfilter/vf_scale_cuda.cu
 +++ FFmpeg/libavfilter/vf_scale_cuda.cu
-@@ -28,9 +28,20 @@ using subsample_function_t = T (*)(cudaT
+@@ -28,10 +28,20 @@ using subsample_function_t = T (*)(cudaT
                                     int dst_width, int dst_height,
                                     int src_left, int src_top,
                                     int src_width, int src_height,
--                                   int bit_depth, float param,
+-                                   int bit_depth, int src_depth, int storage_max,
+-                                   float param,
 -                                   const float *weights, const int *offsets,
 -                                   int filter_size);
 +                                   int bit_depth, float param);
@@ -1270,11 +1637,13 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
  
  // --- CONVERSION LOGIC ---
  
-@@ -93,15 +104,15 @@ static inline __device__ ushort conv_16t
+@@ -93,16 +103,16 @@ static inline __device__ ushort conv_16t
+     __device__ static inline void N(cudaTextureObject_t src_tex[4], T *dst[4], int xo, int yo, \
                                      int dst_width, int dst_height, int dst_pitch,              \
                                      int src_left, int src_top, int src_width, int src_height,  \
-                                     float param, int mpeg_range,                               \
+-                                    int src_depth, int storage_max, float param, int mpeg_range, \
 -                                    const float *weights, const int *offsets, int filter_size)
++                                    float param, int mpeg_range,                               \
 +                                    cudaTextureObject_t dither_tex,                            \
 +                                    float dither_size, float dither_quantization)
  
@@ -1283,13 +1652,13 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
                         dst_width, dst_height,  \
                         src_left, src_top,      \
                         src_width, src_height,  \
--                       in_bit_depth, param,    \
+-                       in_bit_depth, src_depth, storage_max, param, \
 -                       weights, offsets, filter_size)
 +                       in_bit_depth, param)
  
  // FFmpeg passes pitch in bytes, CUDA uses potentially larger types
  #define FIXED_PITCH \
-@@ -252,7 +263,10 @@ struct Convert_planar10_planar8
+@@ -253,7 +263,10 @@ struct Convert_planar10_planar8
  
      DEF_F(Convert, out_T)
      {
@@ -1301,7 +1670,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -312,7 +326,10 @@ struct Convert_planar10_semiplanar8
+@@ -313,7 +326,10 @@ struct Convert_planar10_semiplanar8
  
      DEF_F(Convert, out_T)
      {
@@ -1313,7 +1682,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -380,7 +397,10 @@ struct Convert_planar16_planar8
+@@ -381,7 +397,10 @@ struct Convert_planar16_planar8
  
      DEF_F(Convert, out_T)
      {
@@ -1325,7 +1694,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -400,7 +420,10 @@ struct Convert_planar16_planar10
+@@ -401,7 +420,10 @@ struct Convert_planar16_planar10
  
      DEF_F(Convert, out_T)
      {
@@ -1337,7 +1706,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -440,7 +463,10 @@ struct Convert_planar16_semiplanar8
+@@ -441,7 +463,10 @@ struct Convert_planar16_semiplanar8
  
      DEF_F(Convert, out_T)
      {
@@ -1349,7 +1718,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -462,7 +488,10 @@ struct Convert_planar16_semiplanar10
+@@ -463,7 +488,10 @@ struct Convert_planar16_semiplanar10
  
      DEF_F(Convert, out_T)
      {
@@ -1361,7 +1730,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -638,7 +667,10 @@ struct Convert_semiplanar10_planar8
+@@ -639,7 +667,10 @@ struct Convert_semiplanar10_planar8
  
      DEF_F(Convert, out_T)
      {
@@ -1373,7 +1742,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -701,7 +733,10 @@ struct Convert_semiplanar10_semiplanar8
+@@ -702,7 +733,10 @@ struct Convert_semiplanar10_semiplanar8
  
      DEF_F(Convert, out_T)
      {
@@ -1385,7 +1754,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -769,7 +804,10 @@ struct Convert_semiplanar16_planar8
+@@ -770,7 +804,10 @@ struct Convert_semiplanar16_planar8
  
      DEF_F(Convert, out_T)
      {
@@ -1397,7 +1766,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -790,7 +828,10 @@ struct Convert_semiplanar16_planar10
+@@ -791,7 +828,10 @@ struct Convert_semiplanar16_planar10
  
      DEF_F(Convert, out_T)
      {
@@ -1409,7 +1778,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -832,7 +873,10 @@ struct Convert_semiplanar16_semiplanar8
+@@ -833,7 +873,10 @@ struct Convert_semiplanar16_semiplanar8
  
      DEF_F(Convert, out_T)
      {
@@ -1421,7 +1790,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -855,7 +899,10 @@ struct Convert_semiplanar16_semiplanar10
+@@ -856,7 +899,10 @@ struct Convert_semiplanar16_semiplanar10
  
      DEF_F(Convert, out_T)
      {
@@ -1433,7 +1802,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      }
  
      DEF_F(Convert_uv, out_T_uv)
-@@ -1049,6 +1096,9 @@ typedef float4 (*coeffs_function_t)(floa
+@@ -1050,6 +1096,9 @@ typedef float4 (*coeffs_function_t)(floa
  
  __device__ static inline float4 lanczos_coeffs(float x, float param)
  {
@@ -1443,60 +1812,43 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
      const float pi = 3.141592654f;
  
      float4 res = make_float4(
-@@ -1099,9 +1149,7 @@ __device__ static inline T Subsample_Nea
+@@ -1100,10 +1149,7 @@ __device__ static inline T Subsample_Nea
                                               int dst_width, int dst_height,
                                               int src_left, int src_top,
                                               int src_width, int src_height,
--                                             int bit_depth, float param,
+-                                             int bit_depth, int src_depth, int storage_max,
+-                                             float param,
 -                                             const float *weights, const int *offsets,
 -                                             int filter_size)
 +                                             int bit_depth, float param)
  {
      float hscale = (float)src_width / (float)dst_width;
      float vscale = (float)src_height / (float)dst_height;
-@@ -1117,9 +1165,7 @@ __device__ static inline T Subsample_Bil
+@@ -1119,10 +1165,7 @@ __device__ static inline T Subsample_Bil
                                                int dst_width, int dst_height,
                                                int src_left, int src_top,
                                                int src_width, int src_height,
--                                              int bit_depth, float param,
+-                                              int bit_depth, int src_depth, int storage_max,
+-                                              float param,
 -                                              const float *weights, const int *offsets,
 -                                              int filter_size)
 +                                              int bit_depth, float param)
  {
      float hscale = (float)src_width / (float)dst_width;
      float vscale = (float)src_height / (float)dst_height;
-@@ -1151,9 +1197,7 @@ __device__ static inline T Subsample_Bic
+@@ -1154,10 +1197,7 @@ __device__ static inline T Subsample_Bic
                                               int dst_width, int dst_height,
                                               int src_left, int src_top,
                                               int src_width, int src_height,
--                                             int bit_depth, float param,
+-                                             int bit_depth, int src_depth, int storage_max,
+-                                             float param,
 -                                             const float *weights, const int *offsets,
 -                                             int filter_size)
 +                                             int bit_depth, float param)
  {
      float hscale = (float)src_width / (float)dst_width;
      float vscale = (float)src_height / (float)dst_height;
-@@ -1172,54 +1216,20 @@ __device__ static inline T Subsample_Bic
- #define PIX(x, y) tex2D<floatT>(tex, (x), (y))
- 
-     return from_floatN<T, floatT>(
--        apply_coeffs<floatT>(coeffsY,
--            apply_coeffs<floatT>(coeffsX, PIX(px - 1, py - 1), PIX(px, py - 1), PIX(px + 1, py - 1), PIX(px + 2, py - 1)),
--            apply_coeffs<floatT>(coeffsX, PIX(px - 1, py    ), PIX(px, py    ), PIX(px + 1, py    ), PIX(px + 2, py    )),
--            apply_coeffs<floatT>(coeffsX, PIX(px - 1, py + 1), PIX(px, py + 1), PIX(px + 1, py + 1), PIX(px + 2, py + 1)),
--            apply_coeffs<floatT>(coeffsX, PIX(px - 1, py + 2), PIX(px, py + 2), PIX(px + 1, py + 2), PIX(px + 2, py + 2))
--        ) * factor
-+        saturate_rintf(
-+            apply_coeffs<floatT>(coeffsY,
-+                apply_coeffs<floatT>(coeffsX, PIX(px - 1, py - 1), PIX(px, py - 1), PIX(px + 1, py - 1), PIX(px + 2, py - 1)),
-+                apply_coeffs<floatT>(coeffsX, PIX(px - 1, py    ), PIX(px, py    ), PIX(px + 1, py    ), PIX(px + 2, py    )),
-+                apply_coeffs<floatT>(coeffsX, PIX(px - 1, py + 1), PIX(px, py + 1), PIX(px + 1, py + 1), PIX(px + 2, py + 1)),
-+                apply_coeffs<floatT>(coeffsX, PIX(px - 1, py + 2), PIX(px, py + 2), PIX(px + 1, py + 2), PIX(px + 2, py + 2))
-+            ),
-+            factor
-+        )
-     );
- 
+@@ -1190,48 +1230,6 @@ __device__ static inline T Subsample_Bic
  #undef PIX
  }
  
@@ -1511,11 +1863,14 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
 -                                             int dst_width, int dst_height,
 -                                             int src_left, int src_top,
 -                                             int src_width, int src_height,
--                                             int bit_depth, float param,
+-                                             int bit_depth, int src_depth, int storage_max,
+-                                             float param,
 -                                             const float *weights, const int *offsets,
 -                                             int filter_size)
 -{
 -    const float factor = bit_depth > 8 ? 0xFFFF : 0xFF;
+-    const float code_max = (1U << src_depth) - 1;
+-    const float sample_step = storage_max / code_max;
 -
 -    floatT sum;
 -    vec_set_scalar(sum, 0.0f);
@@ -1534,15 +1889,19 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
 -            sum += tex2D<floatT>(tex, x, y + i) * col[i];
 -    }
 -
--    return from_floatN<T, floatT>(sum * factor);
+-    return from_floatN<T, floatT>(
+-        saturate_rintf(sum * (factor / storage_max), code_max) * sample_step
+-    );
 -}
 -
  /// --- FUNCTION EXPORTS ---
  
  #define KERNEL_ARGS(T) CUDAScaleKernelParams params
-@@ -1242,9 +1252,7 @@ __device__ static inline T Subsample_Gen
+@@ -1253,11 +1251,8 @@ __device__ static inline T Subsample_Gen
+         params.dst_width, params.dst_height, params.dst_pitch, \
          params.src_left, params.src_top,                \
          params.src_width, params.src_height,            \
+-        params.src_depth, params.src_storage_max,       \
          params.param, params.mpeg_range,                \
 -        (const float*) params.weights,                  \
 -        (const int*) params.offsets,                    \
@@ -1551,7 +1910,7 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.cu
  
  extern "C" {
  
-@@ -1407,46 +1415,4 @@ LANCZOS_KERNELS_RGB(rgb0)
+@@ -1420,46 +1415,4 @@ LANCZOS_KERNELS_RGB(rgb0)
  LANCZOS_KERNELS_RGB(bgr0)
  LANCZOS_KERNELS_RGB(rgba)
  LANCZOS_KERNELS_RGB(bgra)
@@ -1602,9 +1961,12 @@ Index: FFmpeg/libavfilter/vf_scale_cuda.h
 ===================================================================
 --- FFmpeg.orig/libavfilter/vf_scale_cuda.h
 +++ FFmpeg/libavfilter/vf_scale_cuda.h
-@@ -46,10 +46,9 @@ typedef struct {
+@@ -45,13 +45,10 @@ typedef struct {
+     int src_height;
      float param;
      int mpeg_range;
+-    int src_depth;
+-    int src_storage_max;
  
 -    /* Weights for the generic filter kernel */
 -    CUdeviceptr weights;
@@ -1645,7 +2007,7 @@ Index: FFmpeg/libavfilter/vf_thumbnail_cuda.c
 -    case AV_PIX_FMT_YUV444P10MSB:
 -    case AV_PIX_FMT_YUV444P12MSB:
      case AV_PIX_FMT_YUV444P16:
-         thumbnail_kernel(ctx, s->cu_func_ushort2, 1,
+         thumbnail_kernel(ctx, s->cu_func_ushort, 1,
              histogram, in->data[0], in->width, in->height, in->linesize[0], 2);
 @@ -290,8 +284,7 @@ static int filter_frame(AVFilterLink *in
          return ret;

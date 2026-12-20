@@ -11,7 +11,7 @@ Index: FFmpeg/libavcodec/d3d12va_hevc.c
      DXVA_Qmatrix_HEVC      qm;
      unsigned               slice_count;
      DXVA_Slice_HEVC_Short  slice_short[MAX_SLICES];
-@@ -154,12 +154,12 @@ static int d3d12va_hevc_end_frame(AVCode
+@@ -165,12 +165,12 @@ static int d3d12va_hevc_end_frame(AVCode
      HEVCContext              *h       = avctx->priv_data;
      HEVCDecodePictureContext *ctx_pic = h->cur_frame->hwaccel_picture_private;
  
@@ -167,7 +167,7 @@ Index: FFmpeg/libavcodec/dxva2.c
      }
  }
  
-@@ -637,8 +698,7 @@ int ff_dxva2_common_frame_params(AVCodec
+@@ -639,8 +700,7 @@ int ff_dxva2_common_frame_params(AVCodec
      else
          num_surfaces += 2 + 4; /* 4 base work surface in vpp async */
  
@@ -193,13 +193,13 @@ Index: FFmpeg/libavcodec/dxva2_hevc.c
 @@ -58,7 +58,7 @@ static int get_refpic_index(const DXVA_P
  }
  
- void ff_dxva2_hevc_fill_picture_parameters(const AVCodecContext *avctx, AVDXVAContext *ctx,
+ int ff_dxva2_hevc_fill_picture_parameters(const AVCodecContext *avctx, AVDXVAContext *ctx,
 -                                    DXVA_PicParams_HEVC *pp)
 +                                           ff_DXVA_PicParams_HEVC_Rext *ppext)
  {
      const HEVCContext *h = avctx->priv_data;
      const HEVCLayerContext *l = &h->layers[h->cur_layer];
-@@ -66,12 +66,42 @@ void ff_dxva2_hevc_fill_picture_paramete
+@@ -66,12 +66,42 @@ int ff_dxva2_hevc_fill_picture_parameter
      const HEVCPPS *pps = h->pps;
      const HEVCSPS *sps = pps->sps;
      int i, j;
@@ -243,7 +243,7 @@ Index: FFmpeg/libavcodec/dxva2_hevc.c
      pp->wFormatAndSequenceInfoFlags = (sps->chroma_format_idc             <<  0) |
                                        (sps->separate_colour_plane         <<  2) |
                                        ((sps->bit_depth - 8)               <<  3) |
-@@ -414,14 +444,15 @@ static int dxva2_hevc_end_frame(AVCodecC
+@@ -422,14 +452,15 @@ static int dxva2_hevc_end_frame(AVCodecC
  {
      HEVCContext *h = avctx->priv_data;
      struct hevc_dxva2_picture_context *ctx_pic = h->cur_frame->hwaccel_picture_private;
@@ -328,8 +328,8 @@ Index: FFmpeg/libavcodec/dxva2_internal.h
  void ff_dxva2_h264_fill_scaling_lists(const AVCodecContext *avctx, AVDXVAContext *ctx, DXVA_Qmatrix_H264 *qm);
  
  #if CONFIG_HEVC_D3D12VA_HWACCEL || CONFIG_HEVC_D3D11VA_HWACCEL || CONFIG_HEVC_D3D11VA2_HWACCEL || CONFIG_HEVC_DXVA2_HWACCEL
--void ff_dxva2_hevc_fill_picture_parameters(const AVCodecContext *avctx, AVDXVAContext *ctx, DXVA_PicParams_HEVC *pp);
-+void ff_dxva2_hevc_fill_picture_parameters(const AVCodecContext *avctx, AVDXVAContext *ctx, ff_DXVA_PicParams_HEVC_Rext *ppext);
+-int ff_dxva2_hevc_fill_picture_parameters(const AVCodecContext *avctx, AVDXVAContext *ctx, DXVA_PicParams_HEVC *pp);
++int ff_dxva2_hevc_fill_picture_parameters(const AVCodecContext *avctx, AVDXVAContext *ctx, ff_DXVA_PicParams_HEVC_Rext *ppext);
  
  void ff_dxva2_hevc_fill_scaling_lists(const AVCodecContext *avctx, AVDXVAContext *ctx, DXVA_Qmatrix_HEVC *qm);
  #endif

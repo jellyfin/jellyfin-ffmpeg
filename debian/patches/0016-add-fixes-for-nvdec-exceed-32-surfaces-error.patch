@@ -23,7 +23,7 @@ Index: FFmpeg/libavcodec/nvdec.c
      ctx->decoder_pool = av_refstruct_pool_alloc_ext(sizeof(unsigned int), 0, pool,
                                                      nvdec_decoder_frame_init,
 @@ -543,7 +543,6 @@ static int nvdec_retrieve_data(void *log
-         goto copy_fail;
+     }
  
      unmap_data->idx = cf->idx;
 -    unmap_data->idx_ref = av_refstruct_ref(cf->idx_ref);
