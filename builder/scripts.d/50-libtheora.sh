@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/xiph/theora.git"
-SCRIPT_COMMIT="014bc312d05241ff2d06fd52ee7cbbec3768bfd6"
+SCRIPT_COMMIT="28fd5ec77f0ad0e07a371cef1047828116f6bd8a"
 
 ffbuild_enabled() {
     return 0

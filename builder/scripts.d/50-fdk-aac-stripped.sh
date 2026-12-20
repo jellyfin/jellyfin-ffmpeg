@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/wtaymans/fdk-aac-stripped.git"
-SCRIPT_COMMIT="529b87452cd33d45e1d0a5066d20b64f10b38845"
+SCRIPT_COMMIT="9896ddc0d08bb3f764f01d5e372bec1c068ad8f5"
 
 ffbuild_enabled() {
     # Prefer AudioToolbox's AAC encoder on macOS

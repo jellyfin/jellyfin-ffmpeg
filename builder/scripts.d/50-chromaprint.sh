@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/acoustid/chromaprint.git"
-SCRIPT_COMMIT="6b13ce3a81ae931e7477c4856a86bece99157cd8"
+SCRIPT_COMMIT="3b38c100022bdfb49be7797c4828a476f1621d55"
 
 ffbuild_enabled() {
     return 0

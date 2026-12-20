@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://code.videolan.org/videolan/libudfread.git"
-SCRIPT_COMMIT="139a2194525f2745b98a98e4d8fa627d07440176"
+SCRIPT_COMMIT="8394f9d70c83138e87a688b65af07f4caa6119ec"
 
 ffbuild_enabled() {
     return 0

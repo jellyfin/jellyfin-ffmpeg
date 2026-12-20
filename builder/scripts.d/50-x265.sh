@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/Multicorewareinc/x265.git"
-SCRIPT_COMMIT="e9b88125dc21393b3fd8d68e98083bdfb89778a8"
+SCRIPT_COMMIT="8a37c0476b0399002f45c371bfafaea1c3176838"
 
 ffbuild_enabled() {
     [[ $VARIANT == lgpl* ]] && return -1

@@ -30,7 +30,7 @@ prepare_extra_common() {
     pushd ${SOURCE_DIR}
     mkdir iconv
     pushd iconv
-    iconv_ver="1.19"
+    iconv_ver="1.19.1"
     iconv_link="https://ftpmirror.gnu.org/gnu/libiconv/libiconv-${iconv_ver}.tar.gz"
     wget ${iconv_link} -O iconv.tar.gz
     tar xaf iconv.tar.gz
@@ -49,7 +49,7 @@ prepare_extra_common() {
 
     # ZLIB
     pushd ${SOURCE_DIR}
-    git clone -b v1.3.2 --depth=1 https://github.com/madler/zlib.git
+    git clone -b v1.4 --depth=1 https://github.com/madler/zlib.git
     pushd zlib
     CROSS_PREFIX=${CROSS_PREFIX_OPT} ./configure \
         --prefix=${TARGET_DIR} \
@@ -61,7 +61,7 @@ prepare_extra_common() {
 
     # LIBXML2
     pushd ${SOURCE_DIR}
-    libxml2_ver="v2.15.3"
+    libxml2_ver="v2.15.4"
     git clone -b ${libxml2_ver} --depth=1 https://github.com/GNOME/libxml2.git
     pushd libxml2
     ./autogen.sh \
@@ -77,7 +77,7 @@ prepare_extra_common() {
 
     # FRIBIDI
     pushd ${SOURCE_DIR}
-    git clone -b v1.0.16 --depth=1 https://github.com/fribidi/fribidi.git
+    git clone -b v1.0.18 --depth=1 https://github.com/fribidi/fribidi.git
     meson setup fribidi fribidi_build \
         ${MESON_CROSS_OPT} \
         --prefix=${TARGET_DIR} \
@@ -93,7 +93,7 @@ prepare_extra_common() {
 
     # FREETYPE
     pushd ${SOURCE_DIR}
-    git clone -b VER-2-14-3 --depth=1 https://github.com/freetype/freetype.git
+    git clone -b VER-2-15-0 --depth=1 https://github.com/freetype/freetype.git
     pushd freetype
     ./autogen.sh
     ./configure \
@@ -129,7 +129,7 @@ prepare_extra_common() {
 
     # HARFBUZZ
     pushd ${SOURCE_DIR}
-    git clone -b 14.2.1 --depth=1 https://github.com/harfbuzz/harfbuzz.git
+    git clone -b 15.2.0 --depth=1 https://github.com/harfbuzz/harfbuzz.git
     meson setup harfbuzz harfbuzz_build \
         ${MESON_CROSS_OPT} \
         --prefix=${TARGET_DIR} \
@@ -147,7 +147,7 @@ prepare_extra_common() {
 
     # UNIBREAK
     pushd ${SOURCE_DIR}
-    git clone -b libunibreak_7_0 --depth=1 https://github.com/adah1972/libunibreak.git
+    git clone -b libunibreak_8_0_1 --depth=1 https://github.com/adah1972/libunibreak.git
     pushd libunibreak
     ./bootstrap
     ./configure \
@@ -242,7 +242,7 @@ prepare_extra_common() {
 
     # CHROMAPRINT
     pushd ${SOURCE_DIR}
-    git clone -b v1.6.0 --depth=1 https://github.com/acoustid/chromaprint.git
+    git clone -b v1.6.2 --depth=1 https://github.com/acoustid/chromaprint.git
     pushd chromaprint
     echo "Libs.private: -lfftw3f -lstdc++" >> libchromaprint.pc.cmake
     echo "Cflags.private: -DCHROMAPRINT_NODLL" >> libchromaprint.pc.cmake
@@ -275,7 +275,7 @@ prepare_extra_common() {
 
     # DAV1D
     pushd ${SOURCE_DIR}
-    git clone -b 1.5.4 --depth=1 https://code.videolan.org/videolan/dav1d.git
+    git clone -b 1.5.5 --depth=1 https://code.videolan.org/videolan/dav1d.git
     meson setup dav1d dav1d_build \
         ${MESON_CROSS_OPT} \
         --prefix=${TARGET_DIR} \
@@ -329,7 +329,7 @@ prepare_extra_common() {
 
     # FFNVCODEC
     pushd ${SOURCE_DIR}
-    git clone -b n12.0.16.1 --depth=1 https://github.com/FFmpeg/nv-codec-headers.git
+    git clone -b n12.0.16.2 --depth=1 https://github.com/FFmpeg/nv-codec-headers.git
     pushd nv-codec-headers
     make PREFIX=${TARGET_DIR} install
     popd
@@ -342,7 +342,7 @@ prepare_extra_common() {
     pushd ${SOURCE_DIR}
     mkdir libdrm
     pushd libdrm
-    libdrm_ver="libdrm-2.4.131"
+    libdrm_ver="libdrm-2.4.134"
     libdrm_link="https://gitlab.freedesktop.org/mesa/libdrm/-/archive/${libdrm_ver}/libdrm-${libdrm_ver}.tar.gz"
     wget ${libdrm_link} -O libdrm.tar.gz
     tar xaf libdrm.tar.gz
@@ -401,7 +401,7 @@ prepare_extra_common() {
 
     # Vulkan Headers
     pushd ${SOURCE_DIR}
-    git clone -b v1.4.355 --depth=1 https://github.com/KhronosGroup/Vulkan-Headers.git
+    git clone -b v1.4.372 --depth=1 https://github.com/KhronosGroup/Vulkan-Headers.git
     pushd Vulkan-Headers
     mkdir build && pushd build
     cmake \
@@ -415,7 +415,7 @@ prepare_extra_common() {
 
     # Vulkan ICD Loader
     pushd ${SOURCE_DIR}
-    git clone -b v1.4.355 --depth=1 https://github.com/KhronosGroup/Vulkan-Loader.git
+    git clone -b v1.4.372 --depth=1 https://github.com/KhronosGroup/Vulkan-Loader.git
     pushd Vulkan-Loader
     sed -i 's/memset(disable_struct, 0, sizeof.*);/& disable_struct->disable_all_implicit = 1;/' loader/loader_environment.c
     mkdir build && pushd build
@@ -437,7 +437,7 @@ prepare_extra_common() {
     popd
 
     # SHADERC
-    shaderc_ver="v2026.2"
+    shaderc_ver="v2026.5"
     pushd ${SOURCE_DIR}
     git clone -b ${shaderc_ver} --depth=1 https://github.com/google/shaderc.git
     pushd shaderc
@@ -541,9 +541,7 @@ prepare_extra_common() {
 
     # LIBPLACEBO
     pushd ${SOURCE_DIR}
-    git clone -b v7.360.1 --recursive --depth=1 https://github.com/haasn/libplacebo.git
-    # Fix bit shift when importing P01x non-multiplane image
-    git -C libplacebo apply ${SOURCE_DIR}/builder/patches/libplacebo/*.patch
+    git clone -b v7.387.0 --recursive --depth=1 https://github.com/haasn/libplacebo.git
     sed -i 's/env: python_env,//g' libplacebo/src/vulkan/meson.build
     meson setup libplacebo placebo_build \
         ${MESON_CROSS_OPT} \
@@ -571,7 +569,7 @@ prepare_extra_amd64() {
     pushd ${SOURCE_DIR}
     mkdir amf-headers
     pushd amf-headers
-    amf_ver="1.5.2"
+    amf_ver="1.5.3"
     amf_link="https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v${amf_ver}/AMF-headers-v${amf_ver}.tar.gz"
     wget ${amf_link} -O amf.tar.gz
     tar xaf amf.tar.gz

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/xorg/proto/xcbproto.git"
-SCRIPT_COMMIT="cf7e2581b613802f2f8ec2a4b50a6a20aad4bf52"
+SCRIPT_COMMIT="a239b654d8c2f9364d4ce3407e233409561c8c88"
 
 ffbuild_enabled() {
     [[ $TARGET != linux* ]] && return -1

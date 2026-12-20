@@ -30,7 +30,7 @@ jobs:
 
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@2026.09.13.1
+        uses: Homebrew/actions/setup-homebrew@2026.12.16.1
 
       - name: Prepare prefix dir
         run: |

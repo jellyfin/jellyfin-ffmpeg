@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/xorg/lib/libxrandr.git"
-SCRIPT_COMMIT="8a4ba1974bcf07057cf891128d86ae1ab5303574"
+SCRIPT_COMMIT="4f326b30f780413efdbc06f7baa2e7f7d6b1a87c"
 
 ffbuild_enabled() {
     [[ $TARGET != linux* ]] && return -1

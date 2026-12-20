@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/xorg/lib/libxscrnsaver.git"
-SCRIPT_COMMIT="3f753e7a4050db083474444ae91cc17a849eaa4d"
+SCRIPT_COMMIT="dbbc1e769a121356f2996e98cdf8160cfa8e8ac8"
 
 ffbuild_enabled() {
     [[ $TARGET != linux* ]] && return -1
