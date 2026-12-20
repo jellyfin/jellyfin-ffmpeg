@@ -44,6 +44,7 @@
  * RTP/AV1 specific private data.
  */
 struct PayloadContext {
+    AVPacket *pkt;      ///< temporal unit being assembled
     uint32_t timestamp; ///< last received timestamp for frame
     uint8_t profile;    ///< profile (main/high/professional)
     uint8_t level_idx;  ///< level (0-31)
@@ -78,9 +79,10 @@ static int sdp_parse_fmtp_config_av1(AVFormatContext *s,
 
 // return 0 on complete packet, -1 on partial packet
 static int av1_handle_packet(AVFormatContext *ctx, PayloadContext *data,
-                             AVStream *st, AVPacket *pkt, uint32_t *timestamp,
+                             AVStream *st, AVPacket *out_pkt, uint32_t *timestamp,
                              const uint8_t *buf, int len, uint16_t seq,
                              int flags) {
+    AVPacket *pkt = data->pkt;
     uint8_t aggr_hdr;
     int result = 0;
     int is_frag_cont;
@@ -228,8 +230,6 @@ static int av1_handle_packet(AVFormatContext *ctx, PayloadContext *data,
             rem_pkt_size -= num_lebs;
             buf_ptr += num_lebs;
         }
-        // read first byte (which is the header byte only for non-fragmented elements)
-        obu_hdr = *buf_ptr;
         if (obu_size > rem_pkt_size) {
             av_log(ctx, AV_LOG_ERROR, "AV1 OBU size %u larger than remaining pkt size %d\n", obu_size, rem_pkt_size);
             return AVERROR_INVALIDDATA;
@@ -240,6 +240,8 @@ static int av1_handle_packet(AVFormatContext *ctx, PayloadContext *data,
             return AVERROR_INVALIDDATA;
         }
 
+        // read first byte (which is the header byte only for non-fragmented elements)
+        obu_hdr = *buf_ptr;
         if (!is_frag_cont) {
             uint8_t obu_type = (obu_hdr >> AV1S_OBU_TYPE) & AV1M_OBU_TYPE;
             if (obu_hdr & AV1F_OBU_FORBIDDEN) {
@@ -278,13 +280,9 @@ static int av1_handle_packet(AVFormatContext *ctx, PayloadContext *data,
             if (data->needs_td) {
                 output_size += 2; // for Temporal Delimiter (TD)
             }
-            if (pkt->data) {
-                if ((result = av_grow_packet(pkt, output_size)) < 0)
-                    return result;
-            } else {
-                if ((result = av_new_packet(pkt, output_size) < 0))
-                    return result;
-            }
+            result = av_grow_packet(pkt, output_size);
+            if (result < 0)
+                return result;
 
             if (data->needs_td) {
                 // restore TD
@@ -402,6 +400,11 @@ static int av1_handle_packet(AVFormatContext *ctx, PayloadContext *data,
 #endif
     pkt->stream_index = st->index;
 
+    if (!result) {
+        av_packet_unref(out_pkt);
+        av_packet_move_ref(out_pkt, pkt);
+    }
+
     return result;
 
 drop_fragment:
@@ -417,7 +420,19 @@ drop_fragment:
     return AVERROR_INVALIDDATA;
 }
 
+static av_cold int av1_init(AVFormatContext *s, int st_index,
+                            PayloadContext *data)
+{
+    if (!data->pkt)
+        data->pkt = av_packet_alloc();
+    if (!data->pkt)
+        return AVERROR(ENOMEM);
+
+    return 0;
+}
+
 static void av1_close_context(PayloadContext *data) {
+    av_packet_free(&data->pkt);
 }
 
 static int av1_need_keyframe(PayloadContext *data)
@@ -454,6 +469,7 @@ const RTPDynamicProtocolHandler ff_av1_dynamic_handler = {
         .need_parsing     = AVSTREAM_PARSE_FULL,
         .priv_data_size   = sizeof(PayloadContext),
         .parse_sdp_a_line = parse_av1_sdp_line,
+        .init             = av1_init,
         .close            = av1_close_context,
         .parse_packet     = av1_handle_packet,
         .need_keyframe    = av1_need_keyframe,

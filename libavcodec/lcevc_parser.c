@@ -51,12 +51,12 @@ static int lcevc_find_frame_end(AVCodecParserContext *s, const uint8_t *buf,
     for (int i = 0; i < buf_size; i++) {
         int nut;
 
-        pc->state = (pc->state << 8) | buf[i];
+        pc->state64 = (pc->state64 << 8) | buf[i];
 
-        if (((pc->state >> 8) & 0xFFFFFF) != START_CODE)
+        if (((pc->state64 >> 24) & 0xFFFFFF) != START_CODE)
             continue;
 
-        nut = (pc->state >> 1) & 0x1F;
+        nut = (pc->state64 >> 17) & 0x1F;
 
         // Beginning of access unit
         if (nut == LCEVC_IDR_NUT || nut == LCEVC_NON_IDR_NUT) {
@@ -64,24 +64,13 @@ static int lcevc_find_frame_end(AVCodecParserContext *s, const uint8_t *buf,
                 pc->frame_start_found = 1;
             else {
                 pc->frame_start_found = 0;
-                return i - 3;
+                return i - (5 + !((pc->state64 >> 48) & 0xFF));
             }
         }
     }
 
     return END_NOT_FOUND;
 }
-
-static const enum AVPixelFormat pix_fmts[4][4] = {
-    { AV_PIX_FMT_GRAY8,     AV_PIX_FMT_YUV420P,
-      AV_PIX_FMT_YUV422P,   AV_PIX_FMT_YUV444P, },
-    { AV_PIX_FMT_GRAY10,    AV_PIX_FMT_YUV420P10,
-      AV_PIX_FMT_YUV422P10, AV_PIX_FMT_YUV444P10, },
-    { AV_PIX_FMT_GRAY12,    AV_PIX_FMT_YUV420P12,
-      AV_PIX_FMT_YUV422P12, AV_PIX_FMT_YUV444P12, },
-    { AV_PIX_FMT_GRAY14,    AV_PIX_FMT_YUV420P14,
-      AV_PIX_FMT_YUV422P14, AV_PIX_FMT_YUV444P14, },
-};
 
 static int parse_nal_unit(AVCodecParserContext *s, AVCodecContext *avctx,
                           const H2645NAL *nal)
@@ -131,7 +120,7 @@ static int parse_nal_unit(AVCodecParserContext *s, AVCodecContext *avctx,
             skip_bits(&gb, 2);
             bit_depth = get_bits(&gb, 2); // enhancement_depth_type
 
-            s->format = pix_fmts[bit_depth][chroma_format_idc];
+            s->format = ff_lcevc_depth_type[bit_depth][chroma_format_idc];
 
             if (resolution_type < 63) {
                 s->width  = ff_lcevc_resolution_type[resolution_type].width;

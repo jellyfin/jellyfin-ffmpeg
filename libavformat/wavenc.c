@@ -86,6 +86,7 @@ typedef struct WAVMuxContext {
     int peak_block_size;
     int peak_format;
     int peak_block_pos;
+    int peak_channel;
     int peak_ppv;
     int peak_bps;
 } WAVMuxContext;
@@ -175,7 +176,8 @@ static av_cold int peak_init_writer(AVFormatContext *s)
                "Writing 16 bit peak for 8 bit audio does not make sense\n");
         return AVERROR(EINVAL);
     }
-    if (par->ch_layout.nb_channels > INT_MAX / (wav->peak_bps * wav->peak_ppv))
+    if (par->ch_layout.nb_channels <= 0 ||
+        par->ch_layout.nb_channels > INT_MAX / (wav->peak_bps * wav->peak_ppv))
         return AVERROR(ERANGE);
     wav->size_increment = par->ch_layout.nb_channels * wav->peak_bps * wav->peak_ppv;
 
@@ -374,7 +376,7 @@ static int wav_write_packet(AVFormatContext *s, AVPacket *pkt)
         avio_write(pb, pkt->data, pkt->size);
 
     if (wav->write_peak) {
-        int c = 0;
+        int c = wav->peak_channel;
         int i;
         for (i = 0; i < pkt->size; i += wav->peak_bps) {
             if (wav->peak_bps == 1) {
@@ -394,6 +396,7 @@ static int wav_write_packet(AVFormatContext *s, AVPacket *pkt)
                 }
             }
         }
+        wav->peak_channel = c;
     }
 
     if(pkt->pts != AV_NOPTS_VALUE) {

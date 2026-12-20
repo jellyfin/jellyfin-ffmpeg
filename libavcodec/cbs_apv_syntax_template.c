@@ -71,8 +71,8 @@ static int FUNC(frame_info)(CodedBitstreamContext *ctx, RWContext *rw,
 
     u(5, reserved_zero_5bits, 0, 0);
 
-    ub(24, frame_width);
-    ub(24, frame_height);
+    u(24, frame_width,  1, MAX_UINT_BITS(24));
+    u(24, frame_height, 1, MAX_UINT_BITS(24));
 
     u(4, chroma_format_idc, 0, 4);
     if (current->chroma_format_idc == 1) {
@@ -205,6 +205,8 @@ static int FUNC(tile_header)(CodedBitstreamContext *ctx, RWContext *rw,
 
     u(16, tile_index, tile_idx, tile_idx);
 
+    if (tile_size < current->tile_header_size)
+        return AVERROR_INVALIDDATA;
     tile_size_remaining = tile_size - current->tile_header_size;
     for (int c = 0; c < priv->num_comp; c++) {
         us(32, tile_data_size[c], 1, tile_size_remaining, 1, c);
@@ -309,6 +311,9 @@ static int FUNC(metadata_itu_t_t35)(CodedBitstreamContext *ctx,
 
     ub(8, itu_t_t35_country_code);
 
+    if (payload_size < 1 + (current->itu_t_t35_country_code == 0xff))
+        return AVERROR_INVALIDDATA;
+
     if (current->itu_t_t35_country_code == 0xff) {
         ub(8, itu_t_t35_country_code_extension);
         --read_size;
@@ -396,6 +401,9 @@ static int FUNC(metadata_user_defined)(CodedBitstreamContext *ctx,
     int err;
 
     HEADER("User-Defined Metadata");
+
+    if (payload_size < 16)
+        return AVERROR_INVALIDDATA;
 
     for (int i = 0; i < 16; i++)
         ubs(8, uuid[i], 1, i);

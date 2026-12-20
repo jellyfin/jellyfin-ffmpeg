@@ -412,8 +412,10 @@ static int scale_vulkan_config_output(AVFilterLink *outlink)
     if (err < 0)
         return err;
 
-    ff_scale_adjust_dimensions(inlink, &vkctx->output_width, &vkctx->output_height,
-                               SCALE_FORCE_OAR_DISABLE, 1, 1.f);
+    err = ff_scale_adjust_dimensions(inlink, &vkctx->output_width, &vkctx->output_height,
+                                     SCALE_FORCE_OAR_DISABLE, 1, 1.f);
+    if (err < 0)
+        return err;
 
     outlink->w = vkctx->output_width;
     outlink->h = vkctx->output_height;
@@ -435,7 +437,7 @@ static int scale_vulkan_config_output(AVFilterLink *outlink)
             av_log(avctx, AV_LOG_ERROR, "Unsupported output format for debayer\n");
             return AVERROR(EINVAL);
         }
-        if (inlink->w != outlink->w || inlink->w != outlink->w) {
+        if (inlink->w != outlink->w || inlink->h != outlink->h) {
             av_log(avctx, AV_LOG_ERROR, "Scaling is not supported with debayering\n");
             return AVERROR_PATCHWELCOME;
         }

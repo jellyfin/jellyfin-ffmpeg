@@ -22,6 +22,7 @@
 #include "libavutil/channel_layout.h"
 #include "libavutil/emms.h"
 #include "libavutil/frame.h"
+#include "libavutil/hwcontext.h"
 #include "libavutil/internal.h"
 #include "libavutil/intreadwrite.h"
 #include "libavutil/mem.h"
@@ -195,6 +196,7 @@ int avcodec_encode_subtitle(AVCodecContext *avctx, uint8_t *buf, int buf_size,
         av_log(avctx, AV_LOG_ERROR, "start_display_time must be 0.\n");
         return -1;
     }
+    av_assert0(buf_size >= 0);
 
     ret = ffcodec(avctx->codec)->cb.encode_sub(avctx, buf, buf_size, sub);
     avctx->frame_num++;
@@ -463,6 +465,23 @@ static int encode_send_frame_internal(AVCodecContext *avctx, const AVFrame *src)
                     }
                 }
             }
+        }
+    } else if (!(avctx->codec->capabilities & AV_CODEC_CAP_PARAM_CHANGE)) {
+        const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(src->format);
+
+        if (desc && desc->flags & AV_PIX_FMT_FLAG_HWACCEL) {
+            if (src->hw_frames_ctx) {
+                const AVHWFramesContext *frames_ctx = (AVHWFramesContext *)src->hw_frames_ctx->data;
+
+                if (frames_ctx->width < avctx->width || frames_ctx->height < avctx->height) {
+                    av_log(avctx, AV_LOG_ERROR, "Hardware frames are smaller than the encoder\n");
+                    return AVERROR(EINVAL);
+                }
+            }
+        } else if (src->format != avctx->pix_fmt ||
+                   src->width != avctx->width || src->height != avctx->height) {
+            av_log(avctx, AV_LOG_ERROR, "Frame size or pixel format does not match the encoder\n");
+            return AVERROR(EINVAL);
         }
     }
 
