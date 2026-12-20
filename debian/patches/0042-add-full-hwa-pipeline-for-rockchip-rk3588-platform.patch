@@ -89,7 +89,7 @@ Index: FFmpeg/configure
  mpeg4_v4l2m2m_decoder_deps="v4l2_m2m mpeg4_v4l2_m2m"
  mpeg4_v4l2m2m_encoder_deps="v4l2_m2m mpeg4_v4l2_m2m"
  vc1_cuvid_decoder_deps="cuvid"
-@@ -4179,6 +4190,7 @@ libopencolorio_filter_deps="libopencolor
+@@ -4180,6 +4191,7 @@ libopencolorio_filter_deps="libopencolor
  overlay_opencl_filter_deps="opencl"
  overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
@@ -97,7 +97,7 @@ Index: FFmpeg/configure
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_library"
  owdenoise_filter_deps="gpl"
-@@ -4204,6 +4216,7 @@ vpp_amf_filter_deps="amf"
+@@ -4205,6 +4217,7 @@ vpp_amf_filter_deps="amf"
  scale_opencl_filter_deps="opencl const_nan"
  scale_qsv_filter_deps="libmfx"
  scale_qsv_filter_select="qsvvpp"
@@ -105,7 +105,7 @@ Index: FFmpeg/configure
  scdet_filter_select="scene_sad"
  scdet_vulkan_filter_deps="vulkan spirv_library"
  select_filter_select="scene_sad"
-@@ -4248,6 +4261,7 @@ scale_vt_filter_deps="videotoolbox VTPix
+@@ -4249,6 +4262,7 @@ scale_vt_filter_deps="videotoolbox VTPix
  scale_vulkan_filter_deps="vulkan spirv_compiler spirv_library"
  vpp_qsv_filter_deps="libmfx"
  vpp_qsv_filter_select="qsvvpp"
@@ -113,7 +113,7 @@ Index: FFmpeg/configure
  xfade_opencl_filter_deps="opencl"
  xfade_vulkan_filter_deps="vulkan spirv_library"
  yadif_cuda_filter_deps="ffnvcodec"
-@@ -4298,14 +4312,14 @@ cws2fws_extralibs="zlib_extralibs"
+@@ -4299,14 +4313,14 @@ cws2fws_extralibs="zlib_extralibs"
  
  # libraries, in any order
  avcodec_deps="avutil"
@@ -130,7 +130,7 @@ Index: FFmpeg/configure
  swresample_deps="avutil"
  swresample_suggest="libm libsoxr stdatomic"
  swscale_deps="avutil"
-@@ -7519,10 +7533,15 @@ enabled openssl           && { { check_p
+@@ -7520,10 +7534,15 @@ enabled openssl           && { { check_p
                                 check_lib openssl openssl/ssl.h DTLS_get_data_mtu -lssl -lcrypto -lws2_32 -lgdi32 ||
                                 die "ERROR: openssl (>= 1.1.1) not found"; }
  enabled pocketsphinx      && require_pkg_config pocketsphinx pocketsphinx pocketsphinx/pocketsphinx.h ps_init
@@ -147,7 +147,7 @@ Index: FFmpeg/configure
  enabled vapoursynth       && require_headers "vapoursynth/VSScript4.h vapoursynth/VapourSynth4.h"
  
  if enabled gcrypt; then
-@@ -7722,7 +7741,7 @@ fi
+@@ -7723,7 +7742,7 @@ fi
  if enabled_all opencl libdrm ; then
      check_type "CL/cl_intel.h" "clCreateImageFromFdINTEL_fn" &&
          enable opencl_drm_beignet
@@ -6472,7 +6472,7 @@ Index: FFmpeg/libavfilter/vf_vpp_rkrga.c
 ===================================================================
 --- /dev/null
 +++ FFmpeg/libavfilter/vf_vpp_rkrga.c
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,595 @@
 +/*
 + * Copyright (c) 2023 NyanMisaka
 + *
@@ -6697,8 +6697,11 @@ Index: FFmpeg/libavfilter/vf_vpp_rkrga.c
 +        w_adj = inlink->sample_aspect_ratio.num ?
 +        (double)inlink->sample_aspect_ratio.num / inlink->sample_aspect_ratio.den : 1.0;
 +
-+    ff_scale_adjust_dimensions(inlink, &w, &h,
-+                               r->force_original_aspect_ratio, r->force_divisible_by, w_adj);
++    ret = ff_scale_adjust_dimensions(inlink, &w, &h,
++                                     r->force_original_aspect_ratio,
++                                     r->force_divisible_by, w_adj);
++    if (ret < 0)
++        return ret;
 +
 +    if (((int64_t)h * inlink->w) > INT_MAX ||
 +        ((int64_t)w * inlink->h) > INT_MAX) {
@@ -7169,7 +7172,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
  #endif
  } OpenCLDeviceContext;
  
-@@ -707,6 +719,8 @@ static int opencl_device_init(AVHWDevice
+@@ -709,6 +721,8 @@ static int opencl_device_init(AVHWDevice
  {
      OpenCLDeviceContext    *priv = hwdev->hwctx;
      AVOpenCLDeviceContext *hwctx = &priv->p;
@@ -7178,7 +7181,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
      cl_int cle;
  
      if (hwctx->command_queue) {
-@@ -737,6 +751,22 @@ static int opencl_device_init(AVHWDevice
+@@ -739,6 +753,22 @@ static int opencl_device_init(AVHWDevice
          return AVERROR(EIO);
      }
  
@@ -7201,7 +7204,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
  #define CL_FUNC(name, desc) do {                                \
          if (fail)                                               \
              break;                                              \
-@@ -770,6 +800,7 @@ static int opencl_device_init(AVHWDevice
+@@ -772,6 +802,7 @@ static int opencl_device_init(AVHWDevice
  #endif
  
  #if HAVE_OPENCL_VAAPI_INTEL_MEDIA
@@ -7209,7 +7212,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
      {
          size_t props_size;
          cl_context_properties *props = NULL;
-@@ -924,6 +955,7 @@ static int opencl_device_init(AVHWDevice
+@@ -926,6 +957,7 @@ static int opencl_device_init(AVHWDevice
  #endif
  
  #if HAVE_OPENCL_DRM_ARM
@@ -7217,7 +7220,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
      {
          const char *drm_arm_ext = "cl_arm_import_memory";
          const char *image_ext   = "cl_khr_image2d_from_buffer";
-@@ -942,7 +974,8 @@ static int opencl_device_init(AVHWDevice
+@@ -944,7 +976,8 @@ static int opencl_device_init(AVHWDevice
              fail = 1;
          }
  
@@ -7227,7 +7230,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
  
          if (fail) {
              av_log(hwdev, AV_LOG_WARNING, "DRM to OpenCL mapping on ARM "
-@@ -956,6 +989,8 @@ static int opencl_device_init(AVHWDevice
+@@ -958,6 +991,8 @@ static int opencl_device_init(AVHWDevice
  
  #undef CL_FUNC
  
@@ -7236,7 +7239,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
      return 0;
  }
  
-@@ -1419,6 +1454,7 @@ static int opencl_device_derive(AVHWDevi
+@@ -1421,6 +1456,7 @@ static int opencl_device_derive(AVHWDevi
  
  #if HAVE_OPENCL_DRM_ARM
      case AV_HWDEVICE_TYPE_DRM:
@@ -7244,7 +7247,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
          {
              OpenCLDeviceSelector selector = {
                  .platform_index      = -1,
-@@ -3197,7 +3233,8 @@ static int opencl_map_from_drm_arm(AVHWF
+@@ -3207,7 +3243,8 @@ static int opencl_map_from_drm_arm(AVHWF
  {
      AVHWFramesContext *src_fc =
          (AVHWFramesContext*)src->hw_frames_ctx->data;
@@ -7254,7 +7257,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
      const AVDRMFrameDescriptor *desc;
      DRMARMtoOpenCLMapping *mapping = NULL;
      cl_mem_flags cl_flags;
-@@ -3231,8 +3268,8 @@ static int opencl_map_from_drm_arm(AVHWF
+@@ -3241,8 +3278,8 @@ static int opencl_map_from_drm_arm(AVHWF
          }
  
          mapping->object_buffers[i] =
@@ -7265,7 +7268,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
          if (!mapping->object_buffers[i]) {
              av_log(dst_fc, AV_LOG_ERROR, "Failed to create CL buffer "
                     "from object %d (fd %d, size %zu) of DRM frame: %d.\n",
-@@ -3254,14 +3291,31 @@ static int opencl_map_from_drm_arm(AVHWF
+@@ -3264,14 +3301,31 @@ static int opencl_map_from_drm_arm(AVHWF
              cl_buffer_region region;
              int p = mapping->nb_planes;
  
@@ -8225,7 +8228,7 @@ Index: FFmpeg/libswscale/swscale_unscaled.c
 ===================================================================
 --- FFmpeg.orig/libswscale/swscale_unscaled.c
 +++ FFmpeg/libswscale/swscale_unscaled.c
-@@ -269,6 +269,74 @@ static int nv24ToYuv420Wrapper(SwsIntern
+@@ -270,6 +270,74 @@ static int nv24ToYuv420Wrapper(SwsIntern
      return srcSliceH;
  }
  
@@ -8300,7 +8303,7 @@ Index: FFmpeg/libswscale/swscale_unscaled.c
  static int planarToP01xWrapper(SwsInternal *c, const uint8_t *const src8[],
                                 const int srcStride[], int srcSliceY,
                                 int srcSliceH, uint8_t *const dstParam8[],
-@@ -2410,6 +2478,19 @@ void ff_get_unscaled_swscale(SwsInternal
+@@ -2422,6 +2490,19 @@ void ff_get_unscaled_swscale(SwsInternal
          (srcFormat == AV_PIX_FMT_NV24 || srcFormat == AV_PIX_FMT_NV42)) {
          c->convert_unscaled = nv24ToPlanarWrapper;
      }

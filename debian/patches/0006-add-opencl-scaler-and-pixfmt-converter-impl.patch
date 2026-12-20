@@ -2,7 +2,7 @@ Index: FFmpeg/configure
 ===================================================================
 --- FFmpeg.orig/configure
 +++ FFmpeg/configure
-@@ -4199,6 +4199,7 @@ scale2ref_filter_deps="swscale"
+@@ -4201,6 +4201,7 @@ scale2ref_filter_deps="swscale"
  scale_filter_deps="swscale"
  sr_amf_filter_deps="amf"
  vpp_amf_filter_deps="amf"
@@ -393,7 +393,7 @@ Index: FFmpeg/libavfilter/vf_scale_opencl.c
 ===================================================================
 --- /dev/null
 +++ FFmpeg/libavfilter/vf_scale_opencl.c
-@@ -0,0 +1,706 @@
+@@ -0,0 +1,709 @@
 +/*
 + * Copyright (c) 2026 NyanMisaka
 + *
@@ -786,8 +786,11 @@ Index: FFmpeg/libavfilter/vf_scale_opencl.c
 +    if (ctx->force_divisible_by > 2)
 +        ctx->force_divisible_by = FFALIGN(ctx->force_divisible_by, 2);
 +
-+    ff_scale_adjust_dimensions(inlink, &ctx->dst_w, &ctx->dst_h,
-+                               ctx->force_original_aspect_ratio, ctx->force_divisible_by, w_adj);
++    ret = ff_scale_adjust_dimensions(inlink, &ctx->dst_w, &ctx->dst_h,
++                                     ctx->force_original_aspect_ratio,
++                                     ctx->force_divisible_by, w_adj);
++    if (ret < 0)
++        return ret;
 +
 +    if (((int64_t)ctx->dst_h * inlink->w) > INT_MAX ||
 +        ((int64_t)ctx->dst_w * inlink->h) > INT_MAX)
