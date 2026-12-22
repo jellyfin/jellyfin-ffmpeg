@@ -16,7 +16,7 @@
 0016-add-fixes-for-nvdec-exceed-32-surfaces-error.patch
 0017-backport-fixes-for-qsv-from-upstream.patch
 0018-backport-fixes-for-qsv-from-cartwheel.patch
-0019-add-fixes-for-qsv-vpp-filters.patch
+0019-add-fixes-for-qsv-codecs-and-vpp-filters.patch
 0020-add-external-frame-support-for-qsv-enc.patch
 0021-suppress-overlay-warning-logs.patch
 0022-add-sub2video-option-to-subtitles-filter.patch
