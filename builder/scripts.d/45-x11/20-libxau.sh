@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/xorg/lib/libxau.git"
-SCRIPT_COMMIT="03d51d05a093327e2889b8df2c32a58a4b381133"
+SCRIPT_COMMIT="d89458417ac61f99a74c9fcc12b7aedb093aa963"
 
 ffbuild_enabled() {
     [[ $TARGET != linux* ]] && return -1

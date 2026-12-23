@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/google/shaderc.git"
-SCRIPT_COMMIT="d5f08ae5c5a9a45165578445cbd0f9adf0223448"
+SCRIPT_COMMIT="a990be083b48bd2357fe0c2db553ca92ac125494"
 
 ffbuild_enabled() {
     [[ $TARGET == mac* ]] && return -1

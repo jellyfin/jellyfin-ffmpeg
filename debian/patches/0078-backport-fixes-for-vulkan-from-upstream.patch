@@ -1,112 +1,34 @@
-Index: FFmpeg/libavcodec/av1dec.c
+Index: FFmpeg/libavcodec/vulkan_av1.c
 ===================================================================
---- FFmpeg.orig/libavcodec/av1dec.c
-+++ FFmpeg/libavcodec/av1dec.c
-@@ -688,8 +688,8 @@ static int get_pixel_format(AVCodecConte
+--- FFmpeg.orig/libavcodec/vulkan_av1.c
++++ FFmpeg/libavcodec/vulkan_av1.c
+@@ -271,6 +271,12 @@ static int vk_av1_start_frame(AVCodecCon
+                                                          STD_VIDEO_AV1_FRAME_RESTORATION_TYPE_WIENER,
+                                                          STD_VIDEO_AV1_FRAME_RESTORATION_TYPE_SGRPROJ };
  
- static void av1_frame_unref(AV1Frame *f)
- {
--    ff_progress_frame_unref(&f->pf);
-     av_refstruct_unref(&f->hwaccel_picture_private);
-+    ff_progress_frame_unref(&f->pf);
-     av_refstruct_unref(&f->header_ref);
-     f->raw_frame_header = NULL;
-     f->spatial_id = f->temporal_id = 0;
-@@ -1151,12 +1151,12 @@ static int export_film_grain(AVCodecCont
-         aom->ar_coeffs_uv[1][i] = film_grain->ar_coeffs_cr_plus_128[i] - 128;
-     }
- 
--    aom->uv_mult[0] = film_grain->cb_mult;
--    aom->uv_mult[1] = film_grain->cr_mult;
--    aom->uv_mult_luma[0] = film_grain->cb_luma_mult;
--    aom->uv_mult_luma[1] = film_grain->cr_luma_mult;
--    aom->uv_offset[0] = film_grain->cb_offset;
--    aom->uv_offset[1] = film_grain->cr_offset;
-+    aom->uv_mult[0] = film_grain->cb_mult - 128;
-+    aom->uv_mult[1] = film_grain->cr_mult - 128;
-+    aom->uv_mult_luma[0] = film_grain->cb_luma_mult - 128;
-+    aom->uv_mult_luma[1] = film_grain->cr_luma_mult - 128;
-+    aom->uv_offset[0] = film_grain->cb_offset - 256;
-+    aom->uv_offset[1] = film_grain->cr_offset - 256;
- 
-     return 0;
- }
-Index: FFmpeg/libavcodec/h264_picture.c
-===================================================================
---- FFmpeg.orig/libavcodec/h264_picture.c
-+++ FFmpeg/libavcodec/h264_picture.c
-@@ -44,9 +44,9 @@ void ff_h264_unref_picture(H264Picture *
-     if (!pic->f || !pic->f->buf[0])
-         return;
- 
-+    av_refstruct_unref(&pic->hwaccel_picture_private);
-     ff_thread_release_ext_buffer(&pic->tf);
-     av_frame_unref(pic->f_grain);
--    av_refstruct_unref(&pic->hwaccel_picture_private);
- 
-     av_refstruct_unref(&pic->qscale_table_base);
-     av_refstruct_unref(&pic->mb_type_base);
-Index: FFmpeg/libavcodec/hevc/refs.c
-===================================================================
---- FFmpeg.orig/libavcodec/hevc/refs.c
-+++ FFmpeg/libavcodec/hevc/refs.c
-@@ -38,6 +38,8 @@ void ff_hevc_unref_frame(HEVCFrame *fram
-     if (!(frame->flags & ~HEVC_FRAME_FLAG_CORRUPT))
-         frame->flags = 0;
-     if (!frame->flags) {
-+        av_refstruct_unref(&frame->hwaccel_picture_private);
++    if (apply_grain && dec->external_fg) {
++        av_log(avctx, AV_LOG_ERROR, "The decode session has no filmGrainSupport, "
++               "but this frame needs film grain\n");
++        return AVERROR(ENOTSUP);
++    }
 +
-         ff_progress_frame_unref(&frame->tf);
-         av_frame_unref(frame->frame_grain);
-         frame->needs_fg = 0;
-@@ -49,8 +51,6 @@ void ff_hevc_unref_frame(HEVCFrame *fram
-         frame->nb_rpl_elems = 0;
-         av_refstruct_unref(&frame->rpl_tab);
-         frame->refPicList = NULL;
--
--        av_refstruct_unref(&frame->hwaccel_picture_private);
-     }
- }
- 
-Index: FFmpeg/libavcodec/vp9.c
-===================================================================
---- FFmpeg.orig/libavcodec/vp9.c
-+++ FFmpeg/libavcodec/vp9.c
-@@ -97,10 +97,10 @@ static void vp9_tile_data_free(VP9TileDa
- 
- static void vp9_frame_unref(VP9Frame *f)
- {
-+    av_refstruct_unref(&f->hwaccel_picture_private);
-     ff_progress_frame_unref(&f->tf);
-     av_refstruct_unref(&f->header_ref);
-     av_refstruct_unref(&f->extradata);
--    av_refstruct_unref(&f->hwaccel_picture_private);
-     f->segmentation_map = NULL;
- }
- 
+     /* Use the current frame_ids in ref[] to decide occupied frame_ids */
+     for (int i = 0; i < STD_VIDEO_AV1_NUM_REF_FRAMES; i++) {
+         const AV1VulkanDecodePicture* rp = s->ref[i].hwaccel_picture_private;
 Index: FFmpeg/libavcodec/vulkan_decode.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/vulkan_decode.c
 +++ FFmpeg/libavcodec/vulkan_decode.c
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,8 @@
  #include "libavutil/avassert.h"
  #include "libavutil/mem.h"
  #include "libavutil/vulkan_loader.h"
++#include "av1dec.h"
 +#include "h264dec.h"
  
  #define DECODER_IS_SDR(codec_id) \
      (((codec_id) == AV_CODEC_ID_FFV1) || \
-@@ -233,7 +234,8 @@ int ff_vk_decode_prepare_frame(FFVulkanD
-                                 (AVVkFrame *)pic->data[0],
-                                 hwfc->format[0],
-                                 VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
--                                (!is_current ? VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR : 0));
-+                                (hwfc->usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR));
-+                                // the above fixes VUID-VkVideoBeginCodingInfoKHR-slotIndex-07245
-         if (err < 0)
-             return err;
- 
-@@ -313,7 +315,7 @@ int ff_vk_decode_add_slice(AVCodecContex
+@@ -316,7 +318,7 @@ int ff_vk_decode_add_slice(AVCodecContex
  
      if (offsets) {
          slice_off = av_fast_realloc(dec->slice_off, &dec->slice_off_max,
@@ -115,19 +37,10 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
          if (!slice_off)
              return AVERROR(ENOMEM);
  
-@@ -335,15 +337,28 @@ int ff_vk_decode_add_slice(AVCodecContex
-          * easier, and gives us ample headroom. */
-         buf_size = 2 << av_log2(buf_size);
+@@ -347,15 +349,19 @@ int ff_vk_decode_add_slice(AVCodecContex
+             buf_pnext = (void *)ff_vk_find_struct(ctx->s.hwfc->create_pnext,
+                                                   VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR);
  
-+        /* When the frames context uses DRM modifier tiling,
-+         * hwctx->create_pnext contains VkImageDrmFormatModifierListCreateInfoEXT,
-+         * which per spec does not extend VkBufferCreateInfo, so we need to find
-+         * the VkVideoProfileListInfoKHR structure within it. */
-+        void *buf_pnext = ctx->s.hwfc->create_pnext;
-+        if (ctx->s.hwfc->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
-+            buf_pnext = (void *)ff_vk_find_struct(ctx->s.hwfc->create_pnext,
-+                                                  VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR);
-+
 +        VkBufferUsageFlags buf_usage = DECODER_IS_SDR(avctx->codec_id) ?
 +                                       (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
 +                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) :
@@ -138,7 +51,7 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
 -                                      (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
 -                                       VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) :
 -                                      VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
--                                      ctx->s.hwfc->create_pnext, buf_size,
+-                                      buf_pnext, buf_size,
 +                                      buf_usage, buf_pnext, buf_size,
                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
 -                                      (DECODER_IS_SDR(avctx->codec_id) ?
@@ -151,7 +64,48 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
          if (err < 0)
              return err;
  
-@@ -808,10 +823,12 @@ static VkResult vulkan_setup_profile(AVC
+@@ -590,7 +596,8 @@ int ff_vk_decode_frame(AVCodecContext *a
+                      VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR :
+                      VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, /* Spec, 07252 utter madness */
+         .srcQueueFamilyIndex = vkf->queue_family[0],
+-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .dstQueueFamilyIndex = ff_vk_barrier_dst_qf(vkf->queue_family[0],
++                                                    VK_QUEUE_FAMILY_IGNORED),
+         .image = vkf->img[0],
+         .subresourceRange = (VkImageSubresourceRange) {
+             .aspectMask = vp->view.aspect[0],
+@@ -646,7 +653,8 @@ int ff_vk_decode_frame(AVCodecContext *a
+                     .oldLayout = rvkf->layout[0],
+                     .newLayout = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
+                     .srcQueueFamilyIndex = rvkf->queue_family[0],
+-                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                    .dstQueueFamilyIndex = ff_vk_barrier_dst_qf(rvkf->queue_family[0],
++                                                                VK_QUEUE_FAMILY_IGNORED),
+                     .image = rvkf->img[0],
+                     .subresourceRange = (VkImageSubresourceRange) {
+                         .aspectMask = rvp->view.aspect_ref[0],
+@@ -785,12 +793,6 @@ static VkResult vulkan_setup_profile(AVC
+                                      AVVulkanDeviceContext *hwctx,
+                                      FFVulkanFunctions *vk,
+                                      const FFVulkanDecodeDescriptor *vk_desc,
+-                                     VkVideoDecodeH264CapabilitiesKHR *h264_caps,
+-                                     VkVideoDecodeH265CapabilitiesKHR *h265_caps,
+-#if CONFIG_VP9_VULKAN_HWACCEL
+-                                     VkVideoDecodeVP9CapabilitiesKHR *vp9_caps,
+-#endif
+-                                     VkVideoDecodeAV1CapabilitiesKHR *av1_caps,
+                                      VkVideoCapabilitiesKHR *caps,
+                                      VkVideoDecodeCapabilitiesKHR *dec_caps,
+                                      int cur_profile)
+@@ -811,7 +813,6 @@ static VkResult vulkan_setup_profile(AVC
+         return AVERROR(EINVAL);
+ 
+     if (avctx->codec_id == AV_CODEC_ID_H264) {
+-        dec_caps->pNext = h264_caps;
+         usage->pNext = h264_profile;
+         h264_profile->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR;
+ 
+@@ -820,28 +821,26 @@ static VkResult vulkan_setup_profile(AVC
          h264_profile->stdProfileIdc = cur_profile & ~(AV_PROFILE_H264_CONSTRAINED |
                                                        AV_PROFILE_H264_INTRA);
  
@@ -166,9 +120,27 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
 +            h264_profile->pictureLayout =
 +                VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR;
      } else if (avctx->codec_id == AV_CODEC_ID_H265) {
-         dec_caps->pNext = h265_caps;
+-        dec_caps->pNext = h265_caps;
          usage->pNext = h265_profile;
-@@ -842,6 +859,12 @@ static VkResult vulkan_setup_profile(AVC
+         h265_profile->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR;
+         h265_profile->stdProfileIdc = cur_profile;
+ #if CONFIG_VP9_VULKAN_HWACCEL
+     } else if (avctx->codec_id == AV_CODEC_ID_VP9) {
+-        dec_caps->pNext = vp9_caps;
+         usage->pNext = vp9_profile;
+         vp9_profile->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_VP9_PROFILE_INFO_KHR;
+         vp9_profile->stdProfile = cur_profile;
+ #endif
+     } else if (avctx->codec_id == AV_CODEC_ID_AV1) {
+-        dec_caps->pNext = av1_caps;
+         usage->pNext = av1_profile;
+         av1_profile->sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR;
+         av1_profile->stdProfile = cur_profile;
+-        av1_profile->filmGrainSupport = !(avctx->export_side_data & AV_CODEC_EXPORT_DATA_FILM_GRAIN);
+     }
+ 
+     usage->sType           = VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR;
+@@ -854,6 +853,12 @@ static VkResult vulkan_setup_profile(AVC
      profile->lumaBitDepth        = ff_vk_depth_from_av_depth(desc->comp[0].depth);
      profile->chromaBitDepth      = profile->lumaBitDepth;
  
@@ -181,18 +153,115 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
      profile_list->sType        = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR;
      profile_list->profileCount = 1;
      profile_list->pProfiles    = profile;
-@@ -946,12 +969,22 @@ static int vulkan_decode_get_profile(AVC
-                                    cur_profile);
+@@ -868,10 +873,21 @@ static VkResult vulkan_setup_profile(AVC
+                                                      caps);
+ }
+ 
++static int profile_unsupported(VkResult ret)
++{
++    return ret == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR ||
++           ret == VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
++}
++
++static const char *profile_name(enum AVCodecID codec_id, int profile)
++{
++    return av_x_if_null(avcodec_profile_name(codec_id, profile), "unknown");
++}
++
+ static int vulkan_decode_get_profile(AVCodecContext *avctx, AVBufferRef *frames_ref,
+                                      enum AVPixelFormat *pix_fmt, VkFormat *vk_fmt,
+                                      FFVulkanDecodeProfileData *prof,
+-                                     int *dpb_dedicate)
++                                     int *dpb_dedicate, int *decode_only)
+ {
+     VkResult ret;
+     int max_level, base_profile, cur_profile;
+@@ -927,42 +943,73 @@ static int vulkan_decode_get_profile(AVC
+                    avctx->codec_id == AV_CODEC_ID_AV1  ? STD_VIDEO_AV1_PROFILE_MAIN :
+                    0;
+ 
+-    ret = vulkan_setup_profile(avctx, prof, hwctx, vk, vk_desc,
+-                               &h264_caps,
+-                               &h265_caps,
++    if (avctx->codec_id == AV_CODEC_ID_H264)
++        dec_caps->pNext = &h264_caps;
++    else if (avctx->codec_id == AV_CODEC_ID_H265)
++        dec_caps->pNext = &h265_caps;
+ #if CONFIG_VP9_VULKAN_HWACCEL
+-                               &vp9_caps,
++    else if (avctx->codec_id == AV_CODEC_ID_VP9)
++        dec_caps->pNext = &vp9_caps;
+ #endif
+-                               &av1_caps,
+-                               caps,
+-                               dec_caps,
++    else if (avctx->codec_id == AV_CODEC_ID_AV1)
++        dec_caps->pNext = &av1_caps;
++
++    if (avctx->codec_id == AV_CODEC_ID_AV1)
++        prof->av1_profile.filmGrainSupport =
++            !(avctx->export_side_data & AV_CODEC_EXPORT_DATA_FILM_GRAIN);
++
++    ret = vulkan_setup_profile(avctx, prof, hwctx, vk, vk_desc, caps, dec_caps,
+                                cur_profile);
+-    if (ret == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR &&
+-        avctx->flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH &&
++
++    /* ANV returns OPERATION_NOT_SUPPORTED when it lacks filmGrainSupport */
++    if (profile_unsupported(ret) && prof->av1_profile.filmGrainSupport) {
++        const AV1DecContext *s = avctx->priv_data;
++
++        av_log(avctx, AV_LOG_VERBOSE, "%s profile %s not supported, "
++               "attempting again without filmGrainSupport\n",
++               avcodec_get_name(avctx->codec_id),
++               profile_name(avctx->codec_id, cur_profile));
++        prof->av1_profile.filmGrainSupport = 0;
++        if (vulkan_setup_profile(avctx, prof, hwctx, vk, vk_desc, caps,
++                                 dec_caps, cur_profile) != VK_SUCCESS) {
++            prof->av1_profile.filmGrainSupport = 1;
++        } else if (s->raw_seq->film_grain_params_present) {
++            av_log(avctx, AV_LOG_ERROR, "The device does not support film "
++                   "grain; set export_side_data to film_grain to export it as "
++                   "side data instead\n");
++            return AVERROR(ENOTSUP);
++        } else {
++            ret = VK_SUCCESS;
++        }
++    }
++
++    if (profile_unsupported(ret) &&
++        avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH &&
+         avctx->profile != base_profile) {
+         av_log(avctx, AV_LOG_VERBOSE, "%s profile %s not supported, attempting "
+                "again with profile %s\n",
+                avcodec_get_name(avctx->codec_id),
+-               avcodec_profile_name(avctx->codec_id, cur_profile),
+-               avcodec_profile_name(avctx->codec_id, base_profile));
++               profile_name(avctx->codec_id, cur_profile),
++               profile_name(avctx->codec_id, base_profile));
+         cur_profile = base_profile;
+-        ret = vulkan_setup_profile(avctx, prof, hwctx, vk, vk_desc,
+-                                   &h264_caps,
+-                                   &h265_caps,
+-#if CONFIG_VP9_VULKAN_HWACCEL
+-                                   &vp9_caps,
+-#endif
+-                                   &av1_caps,
+-                                   caps,
+-                                   dec_caps,
+-                                   cur_profile);
++        ret = vulkan_setup_profile(avctx, prof, hwctx, vk, vk_desc, caps,
++                                   dec_caps, cur_profile);
      }
  
 -    if (ret == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR) {
-+    if (ret == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR ||
-+        ret == VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR) {
++    if (profile_unsupported(ret)) {
          av_log(avctx, AV_LOG_VERBOSE, "Unable to initialize video session: "
                 "%s profile \"%s\" not supported!\n",
                 avcodec_get_name(avctx->codec_id),
-                avcodec_profile_name(avctx->codec_id, cur_profile));
-         return AVERROR(EINVAL);
+-               avcodec_profile_name(avctx->codec_id, cur_profile));
++               profile_name(avctx->codec_id, cur_profile));
++        return AVERROR(EINVAL);
 +    } else if (ret == VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR) {
 +        if (avctx->codec_id == AV_CODEC_ID_H264)
 +            av_log(avctx, AV_LOG_VERBOSE, "Unable to initialize video session: "
@@ -201,11 +270,19 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
 +        else
 +            av_log(avctx, AV_LOG_VERBOSE, "Unable to initialize video session: "
 +                   "pictureLayout not supported!\n");
-+        return AVERROR(EINVAL);
+         return AVERROR(EINVAL);
      } else if (ret == VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR) {
          av_log(avctx, AV_LOG_VERBOSE, "Unable to initialize video session: "
-                "format (%s) not supported!\n",
-@@ -1033,13 +1066,12 @@ static int vulkan_decode_get_profile(AVC
+@@ -986,7 +1033,7 @@ static int vulkan_decode_get_profile(AVC
+ 
+     av_log(avctx, AV_LOG_VERBOSE, "Decoder capabilities for %s profile \"%s\":\n",
+            avcodec_get_name(avctx->codec_id),
+-           avcodec_profile_name(avctx->codec_id, cur_profile));
++           profile_name(avctx->codec_id, cur_profile));
+     av_log(avctx, AV_LOG_VERBOSE, "    Maximum level: %i (stream %i)\n",
+            max_level, avctx->level);
+     av_log(avctx, AV_LOG_VERBOSE, "    Width: from %i to %i\n",
+@@ -1045,13 +1092,12 @@ static int vulkan_decode_get_profile(AVC
                 "VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR are set!\n");
          return AVERROR_EXTERNAL;
      } else if ((dec_caps->flags & (VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR |
@@ -224,43 +301,94 @@ Index: FFmpeg/libavcodec/vulkan_decode.c
      }
  
      dec->dedicated_dpb = !(dec_caps->flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR);
-@@ -1217,7 +1249,9 @@ int ff_vk_frame_params(AVCodecContext *a
-         }
+@@ -1066,15 +1112,32 @@ static int vulkan_decode_get_profile(AVC
+                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT         |
+                               VK_IMAGE_USAGE_SAMPLED_BIT;
+ 
++        /* Some drivers omit unrequested video usages from the returned
++         * properties, so query optional encode-source support explicitly.
++         * An image-format probe after decode-only enumeration would always
++         * add a query; here an extra count query is needed only on fallback. */
+         if ((ctx->s.extensions & FF_VK_EXT_VIDEO_ENCODE_QUEUE) &&
+             (ctx->s.extensions & FF_VK_EXT_VIDEO_MAINTENANCE_1))
+             fmt_info.imageUsage |= VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
      }
  
--    hwfc->tiling = VK_IMAGE_TILING_OPTIMAL;
-+    if (hwfc->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
-+        hwfc->tiling = VK_IMAGE_TILING_OPTIMAL;
++    *decode_only = 0;
 +
-     hwfc->usage  = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                    VK_IMAGE_USAGE_STORAGE_BIT      |
-                    VK_IMAGE_USAGE_SAMPLED_BIT;
-@@ -1382,10 +1416,22 @@ int ff_vk_decode_init(AVCodecContext *av
-         dpb_frames->height    = s->frames->height;
+     /* Get the format of the images necessary */
+     ret = vk->GetPhysicalDeviceVideoFormatPropertiesKHR(hwctx->phys_dev,
+                                                         &fmt_info,
+                                                         &nb_out_fmts, NULL);
++    /* Requiring encode-source usage can exclude formats usable for decoding.
++     * Retry without it so decode-only formats can still initialize. */
++    if ((fmt_info.imageUsage & VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR) &&
++        (ret == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR ||
++         (ret == VK_SUCCESS && !nb_out_fmts))) {
++        fmt_info.imageUsage &= ~VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
++        *decode_only = 1;
++        ret = vk->GetPhysicalDeviceVideoFormatPropertiesKHR(hwctx->phys_dev,
++                                                            &fmt_info,
++                                                            &nb_out_fmts, NULL);
++    }
+     if (ret == VK_ERROR_FORMAT_NOT_SUPPORTED ||
+         (!nb_out_fmts && ret == VK_SUCCESS)) {
+         return AVERROR(EINVAL);
+@@ -1152,7 +1215,7 @@ static void free_profile_data(AVHWFrames
  
-         dpb_hwfc = dpb_frames->hwctx;
--        dpb_hwfc->create_pnext = (void *)ff_vk_find_struct(ctx->s.hwfc->create_pnext,
--                                                           VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR);
-+        void *profile_list = (void *)ff_vk_find_struct(ctx->s.hwfc->create_pnext,
-+                                                       VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR);
-+        /* With DPB_AND_OUTPUT_DISTINCT, DPB images never leave the decoder,
-+         * so they don't need the output's DRM modifiers. */
-+        void *drm_create_pnext = ff_vk_find_struct(ctx->s.hwfc->create_pnext,
-+                                                   VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
-+        if (drm_create_pnext &&
-+            !(ctx->dec_caps.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR)) {
-+            dpb_hwfc->create_pnext = drm_create_pnext;
-+            dpb_hwfc->tiling       = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
-+            av_assert2(ff_vk_find_struct(drm_create_pnext, VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR));
-+        } else {
-+            dpb_hwfc->create_pnext = profile_list;
-+            dpb_hwfc->tiling       = VK_IMAGE_TILING_OPTIMAL;
-+        }
-         dpb_hwfc->format[0]    = s->hwfc->format[0];
--        dpb_hwfc->tiling       = VK_IMAGE_TILING_OPTIMAL;
-         dpb_hwfc->usage        = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
+ int ff_vk_frame_params(AVCodecContext *avctx, AVBufferRef *hw_frames_ctx)
+ {
+-    int err, dedicated_dpb;
++    int err, dedicated_dpb, decode_only;
+     AVHWFramesContext *frames_ctx = (AVHWFramesContext*)hw_frames_ctx->data;
+     AVVulkanFramesContext *hwfc = frames_ctx->hwctx;
+     FFVulkanDecodeContext *dec = avctx->internal->hwaccel_priv_data;
+@@ -1175,7 +1238,7 @@ int ff_vk_frame_params(AVCodecContext *a
+         err = vulkan_decode_get_profile(avctx, hw_frames_ctx,
+                                         &frames_ctx->sw_format,
+                                         &hwfc->format[0],
+-                                        prof, &dedicated_dpb);
++                                        prof, &dedicated_dpb, &decode_only);
+         if (err < 0) {
+             av_free(prof);
+             return err;
+@@ -1244,7 +1307,8 @@ int ff_vk_frame_params(AVCodecContext *a
+             hwfc->usage |= VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
  
-         if (ctx->common.layered_dpb)
+         ctx = dec->shared_ctx;
+-        if ((ctx->s.extensions & FF_VK_EXT_VIDEO_ENCODE_QUEUE) &&
++        if (!decode_only &&
++            (ctx->s.extensions & FF_VK_EXT_VIDEO_ENCODE_QUEUE) &&
+             (ctx->s.extensions & FF_VK_EXT_VIDEO_MAINTENANCE_1))
+             hwfc->usage |= VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
+     }
+@@ -1336,6 +1400,13 @@ int ff_vk_decode_init(AVCodecContext *av
+         return AVERROR(EINVAL);
+     }
+ 
++    if (avctx->codec_id == AV_CODEC_ID_AV1) {
++        const VkVideoDecodeAV1ProfileInfoKHR *av1_profile =
++            ff_vk_find_struct(profile->pNext,
++                              VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR);
++        dec->external_fg = !av1_profile->filmGrainSupport;
++    }
++
+     /* Create queue context */
+     vk_desc = get_codecdesc(avctx->codec_id);
+     ctx->qf = ff_vk_qf_find(s, vk_desc->queue_flags, vk_desc->decode_op);
+Index: FFmpeg/libavcodec/vulkan_decode.h
+===================================================================
+--- FFmpeg.orig/libavcodec/vulkan_decode.h
++++ FFmpeg/libavcodec/vulkan_decode.h
+@@ -56,7 +56,7 @@ typedef struct FFVulkanDecodeContext {
+     AVBufferRef *session_params;
+ 
+     int dedicated_dpb; /* Oddity  #1 - separate DPB images */
+-    int external_fg;   /* Oddity  #2 - hardware can't apply film grain */
++    int external_fg;   /* Oddity  #2 - the session can't apply film grain */
+ 
+     /* Workaround for NVIDIA drivers tested with CTS version 1.3.8 for AV1.
+      * The tests were incorrect as the OrderHints were offset by 1. */
 Index: FFmpeg/libavcodec/vulkan_encode.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/vulkan_encode.c
@@ -315,7 +443,7 @@ Index: FFmpeg/libavcodec/vulkan_encode.c
  {
      FFVulkanEncodeContext *ctx = avctx->priv_data;
 -    FFVulkanFunctions *vk = &ctx->s.vkfn;
--
+ 
 -    FFVulkanEncodePicture *vp = pic->priv;
 -
 -    if (vp->in.view)
@@ -325,13 +453,27 @@ Index: FFmpeg/libavcodec/vulkan_encode.c
 -    if (!ctx->common.layered_dpb && vp->dpb.view)
 -        vk->DestroyImageView(ctx->s.hwctx->act_dev, vp->dpb.view,
 -                             ctx->s.hwctx->alloc);
- 
+-
 -    ctx->slots[vp->dpb_slot.slotIndex] = NULL;
 +    vulkan_encode_free_pic(ctx, pic);
  
      return 0;
  }
-@@ -354,12 +369,15 @@ static int vulkan_encode_issue(AVCodecCo
+@@ -330,6 +345,13 @@ static int vulkan_encode_issue(AVCodecCo
+         }
+     }
+ 
++    /* Flush the headers written above if needed */
++    if (encode_info.dstBufferOffset)
++        RET(ff_vk_flush_buffer(&ctx->s, sd_buf, 0,
++                               FFALIGN(encode_info.dstBufferOffset,
++                                       ctx->s.props.properties.limits.nonCoherentAtomSize),
++                               1));
++
+     vp->slices_offset = encode_info.dstBufferOffset;
+ 
+     /* Align buffer size to the nearest lower alignment requirement. */
+@@ -354,18 +376,22 @@ static int vulkan_encode_issue(AVCodecCo
      if (err < 0)
          goto fail;
  
@@ -349,7 +491,94 @@ Index: FFmpeg/libavcodec/vulkan_encode.c
          .dstStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
          .dstAccessMask = VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR,
          .oldLayout = vkf->layout[0],
-@@ -852,10 +870,17 @@ av_cold int ff_vulkan_encode_init(AVCode
+         .newLayout = VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR,
+         .srcQueueFamilyIndex = vkf->queue_family[0],
+-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .dstQueueFamilyIndex = ff_vk_barrier_dst_qf(vkf->queue_family[0],
++                                                    VK_QUEUE_FAMILY_IGNORED),
+         .image = vkf->img[0],
+         .subresourceRange = (VkImageSubresourceRange) {
+             .aspectMask = vp->in.aspect,
+@@ -429,6 +455,19 @@ static int vulkan_encode_issue(AVCodecCo
+     /* End encoding */
+     vk->CmdEndVideoCodingKHR(cmd_buf, &encode_end);
+ 
++    /* For the host to read the output */
++    vk->CmdPipelineBarrier2(cmd_buf, &(VkDependencyInfo) {
++        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
++        .pMemoryBarriers = &(VkMemoryBarrier2) {
++            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
++            .srcStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
++            .srcAccessMask = VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
++            .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
++            .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
++        },
++        .memoryBarrierCount = 1,
++    });
++
+     /* End recording and submit for execution */
+     err = ff_vk_exec_submit(&ctx->s, vp->exec);
+     if (err < 0)
+@@ -462,6 +501,7 @@ static int vulkan_encode_output(AVCodecC
+                                 FFHWBaseEncodePicture *base_pic, AVPacket *pkt)
+ {
+     VkResult ret;
++    int err, offs;
+     FFVulkanEncodePicture *vp = base_pic->priv;
+     FFVulkanEncodeContext *ctx = avctx->priv_data;
+     FFHWBaseEncodeContext *base_ctx = &ctx->base;
+@@ -490,32 +530,26 @@ static int vulkan_encode_output(AVCodecC
+         return AVERROR_EXTERNAL;
+     }
+ 
+-    /* Invalidate buffer if needed */
+-    if (!(sd_buf->flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+-        FFVulkanFunctions *vk = &ctx->s.vkfn;
+-        VkMappedMemoryRange invalidate_buf;
+-
+-        int offs = vp->slices_offset;
+-        /* If the non-coherent alignment is greater than the bitstream buffer
+-         * offset's alignment, and the offs value is not aligned already,
+-         * align it to the previous alignment point. */
+-        if (ctx->s.props.properties.limits.nonCoherentAtomSize >
+-            ctx->caps.minBitstreamBufferOffsetAlignment && offs &&
+-            (FFALIGN(offs, ctx->s.props.properties.limits.nonCoherentAtomSize) != offs)) {
+-            offs -= ctx->s.props.properties.limits.nonCoherentAtomSize;
+-            offs = FFALIGN(FFMAX(offs, 0), ctx->s.props.properties.limits.nonCoherentAtomSize);
+-        }
+-
+-        invalidate_buf = (VkMappedMemoryRange) {
+-            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+-            .memory = sd_buf->mem,
+-            .offset = offs,
+-            .size = VK_WHOLE_SIZE,
+-        };
+-
+-        vk->FlushMappedMemoryRanges(ctx->s.hwctx->act_dev, 1, &invalidate_buf);
++    /* If the non-coherent alignment is greater than the bitstream buffer
++     * offset's alignment, and the offs value is not aligned already,
++     * align it to the previous alignment point. */
++    offs = vp->slices_offset;
++    if (ctx->s.props.properties.limits.nonCoherentAtomSize >
++        ctx->caps.minBitstreamBufferOffsetAlignment && offs &&
++        (FFALIGN(offs, ctx->s.props.properties.limits.nonCoherentAtomSize) != offs)) {
++        offs -= ctx->s.props.properties.limits.nonCoherentAtomSize;
++        offs = FFALIGN(FFMAX(offs, 0), ctx->s.props.properties.limits.nonCoherentAtomSize);
+     }
+ 
++    /* Invalidate buffer if needed */
++    err = ff_vk_flush_buffer(&ctx->s, sd_buf, offs,
++                             FFALIGN(vp->slices_offset + query_data[0] +
++                                     query_data[1] - offs,
++                                     ctx->s.props.properties.limits.nonCoherentAtomSize),
++                             0);
++    if (err < 0)
++        return err;
++
+     if (vp->non_independent_frame) {
+         av_assert0(!ctx->prev_buf_ref);
+         size_t prev_buf_size = vp->slices_offset + query_data[0] + query_data[1];
+@@ -852,10 +886,17 @@ av_cold int ff_vulkan_encode_init(AVCode
      ctx->caps.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR;
      ctx->caps.pNext = &ctx->enc_caps;
  
@@ -371,7 +600,7 @@ Index: FFmpeg/libavcodec/vulkan_encode.c
          av_log(avctx, AV_LOG_ERROR, "Unable to initialize encoding: "
                 "%s profile \"%s\" not supported!\n",
                 avcodec_get_name(avctx->codec_id),
-@@ -1037,7 +1062,7 @@ av_cold int ff_vulkan_encode_init(AVCode
+@@ -1037,7 +1078,7 @@ av_cold int ff_vulkan_encode_init(AVCode
  
      /* Create session */
      session_create.pVideoProfile = &ctx->profile;
@@ -397,48 +626,7 @@ Index: FFmpeg/libavcodec/vulkan_encode_av1.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/vulkan_encode_av1.c
 +++ FFmpeg/libavcodec/vulkan_encode_av1.c
-@@ -188,6 +188,7 @@ static int init_pic_params(AVCodecContex
- 
-     uint32_t ref_name_mask = 0x0;
-     int name_slots[STD_VIDEO_AV1_REFS_PER_FRAME];
-+    int name;
- 
-     StdVideoAV1Segmentation *segmentation = &ap->segmentation;
-     StdVideoAV1LoopFilter  *loop_filter = &ap->loop_filter;
-@@ -355,6 +356,7 @@ static int init_pic_params(AVCodecContex
-         av_assert0(pic->nb_refs[0] == 0 || pic->nb_refs[1]);
-         ap->av1pic_info.frame_type = STD_VIDEO_AV1_FRAME_TYPE_KEY;
-         ap->av1pic_info.refresh_frame_flags = 0xFF;
-+        ap->av1pic_info.primary_ref_frame = STD_VIDEO_AV1_PRIMARY_REF_NONE;
-         quantization->base_q_idx = enc->q_idx_idr;
-         ap->slot = 0;
-         ap->last_idr_frame = pic->display_order;
-@@ -396,10 +398,10 @@ static int init_pic_params(AVCodecContex
-             }
-             ref = pic->refs[0][pic->nb_refs[0] - 2];
-             ap_ref = ref->codec_priv;
--            ap->av1pic_info.ref_frame_idx[3] = ap_ref->slot;
-             ap->av1pic_info.ref_order_hint[ap_ref->slot] = ref->display_order - ap_ref->last_idr_frame;
--//            vpic->ref_frame_ctrl_l0.fields.search_idx1 = AV1_REF_FRAME_GOLDEN;
--            set_name_slot(ap_ref->av1pic_info.current_frame_id, name_slots, ref_name_mask, 0);
-+            /* The header must name the same reference the encoder uses for it. */
-+            name = set_name_slot(ap_ref->av1pic_info.current_frame_id, name_slots, ref_name_mask, 0);
-+            ap->av1pic_info.ref_frame_idx[name] = ap_ref->slot;
-         }
-         break;
-     case FF_HW_PICTURE_TYPE_B:
-@@ -451,6 +453,10 @@ static int init_pic_params(AVCodecContex
-         .primaryReferenceCdfOnly = 0,
-         .generateObuExtensionHeader = 0,
-     };
-+    /* With rate control on, the driver picks the quantiser; constantQIndex must be 0
-+     * (VUID-vkCmdEncodeVideoKHR-constantQIndex-10320). */
-+    if (ctx->opts.rc_mode != VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR)
-+        ap->vkav1pic_info.constantQIndex = 0;
-     encode_info->pNext = &ap->vkav1pic_info;
- 
-     for (int i = 0; i < FF_ARRAY_ELEMS(ap->vkav1pic_info.referenceNameSlotIndices); i++)
-@@ -593,7 +599,6 @@ static int init_profile(AVCodecContext *
+@@ -599,7 +599,6 @@ static int init_profile(AVCodecContext *
      FFVulkanEncodeContext *ctx = &enc->common;
      FFVulkanContext *s = &ctx->s;
      FFVulkanFunctions *vk = &ctx->s.vkfn;
@@ -446,7 +634,7 @@ Index: FFmpeg/libavcodec/vulkan_encode_av1.c
  
      VkVideoEncodeAV1CapabilitiesKHR av1_caps = {
          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_CAPABILITIES_KHR,
-@@ -631,31 +636,6 @@ static int init_profile(AVCodecContext *
+@@ -637,31 +636,6 @@ static int init_profile(AVCodecContext *
      };
      profile->pNext = &enc->profile;
  
@@ -478,7 +666,7 @@ Index: FFmpeg/libavcodec/vulkan_encode_av1.c
      /* User has explicitly specified a profile. */
      if (avctx->profile != AV_PROFILE_UNKNOWN)
          return 0;
-@@ -750,6 +730,32 @@ static av_cold int init_sequence_headers
+@@ -756,6 +730,32 @@ static av_cold int init_sequence_headers
      if (!desc)
          return AVERROR(EINVAL);
  
@@ -511,7 +699,29 @@ Index: FFmpeg/libavcodec/vulkan_encode_av1.c
      seq_obu->header.obu_type = AV1_OBU_SEQUENCE_HEADER;
      *seq = (AV1RawSequenceHeader) {
          .seq_profile = avctx->profile,
-@@ -1231,6 +1237,8 @@ static av_cold int vulkan_encode_av1_ini
+@@ -960,19 +960,11 @@ static int parse_feedback_units(AVCodecC
+         return err;
+     }
+ 
+-    /* If PPS has an override, just copy it entirely. */
++    /* The driver writes frame headers against its own sequence header */
+     for (int i = 0; i < obu.nb_units; i++) {
+         if (obu.units[i].type == AV1_OBU_SEQUENCE_HEADER) {
+             AV1RawOBU *f_seq_obu = obu.units[i].content;
+-            AV1RawSequenceHeader *f_seq = &f_seq_obu->obu.sequence_header;
+-            seq->frame_width_bits_minus_1 = f_seq->frame_width_bits_minus_1;
+-            seq->frame_height_bits_minus_1 = f_seq->frame_height_bits_minus_1;
+-            seq->max_frame_width_minus_1 = f_seq->max_frame_width_minus_1;
+-            seq->max_frame_height_minus_1 = f_seq->max_frame_height_minus_1;
+-            seq->seq_choose_screen_content_tools = f_seq->seq_choose_screen_content_tools;
+-            seq->seq_force_screen_content_tools = f_seq->seq_force_screen_content_tools;
+-            seq->seq_choose_integer_mv = f_seq->seq_choose_integer_mv;
+-            seq->seq_force_integer_mv = f_seq->seq_force_integer_mv;
++            *seq = f_seq_obu->obu.sequence_header;
+         }
+     }
+ 
+@@ -1237,6 +1229,8 @@ static av_cold int vulkan_encode_av1_ini
  
      if (avctx->profile == AV_PROFILE_UNKNOWN)
          avctx->profile = enc->common.opts.profile;
@@ -520,7 +730,7 @@ Index: FFmpeg/libavcodec/vulkan_encode_av1.c
  
      enc->caps = (VkVideoEncodeAV1CapabilitiesKHR) {
          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_CAPABILITIES_KHR,
-@@ -1361,6 +1369,10 @@ static av_cold int vulkan_encode_av1_ini
+@@ -1367,6 +1361,10 @@ static av_cold int vulkan_encode_av1_ini
  static av_cold int vulkan_encode_av1_close(AVCodecContext *avctx)
  {
      VulkanEncodeAV1Context *enc = avctx->priv_data;
@@ -531,6 +741,14 @@ Index: FFmpeg/libavcodec/vulkan_encode_av1.c
      av_free(enc->padding_payload);
      ff_vulkan_encode_uninit(&enc->common);
      return 0;
+@@ -1462,7 +1460,6 @@ const FFCodec ff_av1_vulkan_encoder = {
+     .p.capabilities = AV_CODEC_CAP_DELAY |
+                       AV_CODEC_CAP_HARDWARE |
+                       AV_CODEC_CAP_DR1 |
+-                      AV_CODEC_CAP_ENCODER_FLUSH |
+                       AV_CODEC_CAP_ENCODER_REORDERED_OPAQUE,
+     .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,
+     .defaults       = vulkan_encode_av1_defaults,
 Index: FFmpeg/libavcodec/vulkan_encode_h264.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/vulkan_encode_h264.c
@@ -603,6 +821,14 @@ Index: FFmpeg/libavcodec/vulkan_encode_h264.c
  #undef PROFILE
  
      { "level", "Set level (level_idc)",
+@@ -1660,7 +1677,6 @@ const FFCodec ff_h264_vulkan_encoder = {
+     .p.capabilities = AV_CODEC_CAP_DELAY |
+                       AV_CODEC_CAP_HARDWARE |
+                       AV_CODEC_CAP_DR1 |
+-                      AV_CODEC_CAP_ENCODER_FLUSH |
+                       AV_CODEC_CAP_ENCODER_REORDERED_OPAQUE,
+     .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,
+     .defaults       = vulkan_encode_h264_defaults,
 Index: FFmpeg/libavcodec/vulkan_encode_h265.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/vulkan_encode_h265.c
@@ -698,6 +924,14 @@ Index: FFmpeg/libavcodec/vulkan_encode_h265.c
      ff_vulkan_encode_uninit(&enc->common);
      return 0;
  }
+@@ -1787,7 +1810,6 @@ const FFCodec ff_hevc_vulkan_encoder = {
+     .p.capabilities = AV_CODEC_CAP_DELAY |
+                       AV_CODEC_CAP_HARDWARE |
+                       AV_CODEC_CAP_DR1 |
+-                      AV_CODEC_CAP_ENCODER_FLUSH |
+                       AV_CODEC_CAP_ENCODER_REORDERED_OPAQUE,
+     .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP,
+     .defaults       = vulkan_encode_h265_defaults,
 Index: FFmpeg/libavcodec/vulkan_h264.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/vulkan_h264.c
@@ -738,83 +972,28 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
 ===================================================================
 --- FFmpeg.orig/libavutil/hwcontext_vulkan.c
 +++ FFmpeg/libavutil/hwcontext_vulkan.c
-@@ -190,11 +190,18 @@ typedef struct VulkanFramesPriv {
+@@ -202,6 +202,9 @@ typedef struct AVVkFrameInternal {
+      * re-signaled each time via a submit in vulkan_map_to_drm. */
+     VkSemaphore drm_sync_sem;
  
-     /* Properties for DRM modifier for each plane in the image */
-     VkDrmFormatModifierPropertiesEXT drm_format_modifier_properties[5];
-+
-+    /* Set when physical device reports DEDICATED_ONLY for DMA-BUF export (try_export_flags) */
-+    int export_requires_dedicated;
- } VulkanFramesPriv;
- 
- typedef struct AVVkFrameInternal {
-     pthread_mutex_t update_mutex;
- 
-+    /* Binary semaphore for SYNC_FD export at DRM map time. Created once lazily,
-+     * re-signaled each time via a submit in vulkan_map_to_drm. */
-+    VkSemaphore drm_sync_sem;
++    /* Usage the images were created with, imports can differ from the context */
++    VkImageUsageFlags usage;
 +
  #if CONFIG_CUDA
      /* Importing external memory into cuda is really expensive so we keep the
       * memory imported all the time */
-@@ -576,6 +583,7 @@ static int vkfmt_from_pixfmt2(AVHWDevice
-                 basics_secondary = (feats_secondary & basic_flags) == basic_flags;
-                 storage_secondary = !!(feats_secondary & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT);
-             } else {
-+                feats_secondary = feats_primary;
-                 basics_secondary = basics_primary;
-                 storage_secondary = storage_primary;
-             }
-@@ -2370,7 +2378,7 @@ static int alloc_mem(AVHWDeviceContext *
-     return 0;
- }
+@@ -687,7 +690,9 @@ static const VulkanOptExtension optional
  
--static void vulkan_free_internal(AVVkFrame *f)
-+static void vulkan_free_internal(VulkanDevicePriv *p, AVVkFrame *f)
- {
-     av_unused AVVkFrameInternal *internal = f->internal;
- 
-@@ -2402,6 +2410,10 @@ static void vulkan_free_internal(AVVkFra
-     }
- #endif
- 
-+    if (internal->drm_sync_sem != VK_NULL_HANDLE)
-+        p->vkctx.vkfn.DestroySemaphore(p->p.act_dev, internal->drm_sync_sem,
-+                                        p->p.alloc);
-+
-     pthread_mutex_destroy(&internal->update_mutex);
-     av_freep(&f->internal);
- }
-@@ -2429,7 +2441,7 @@ static void vulkan_frame_free(AVHWFrames
-         vk->WaitSemaphores(hwctx->act_dev, &sem_wait, UINT64_MAX);
-     }
- 
--    vulkan_free_internal(f);
-+    vulkan_free_internal(p, f);
- 
-     for (int i = 0; i < nb_images; i++) {
-         vk->DestroyImage(hwctx->act_dev,     f->img[i], hwctx->alloc);
-@@ -2476,6 +2488,10 @@ static int alloc_bind_mem(AVHWFramesCont
- 
-         vk->GetImageMemoryRequirements2(hwctx->act_dev, &req_desc, &req);
- 
-+        av_log(hwfc, AV_LOG_TRACE,
-+               "plane %d: driver reports prefersDedicatedAllocation=%i requiresDedicatedAllocation=%i\n",
-+               img_cnt, ded_req.prefersDedicatedAllocation, ded_req.requiresDedicatedAllocation);
-+
-         if (f->tiling == VK_IMAGE_TILING_LINEAR)
-             req.memoryRequirements.size = FFALIGN(req.memoryRequirements.size,
-                                                   p->props.properties.limits.minMemoryMapAlignment);
-@@ -2483,6 +2499,8 @@ static int alloc_bind_mem(AVHWFramesCont
-         /* In case the implementation prefers/requires dedicated allocation */
-         use_ded_mem = ded_req.prefersDedicatedAllocation |
-                       ded_req.requiresDedicatedAllocation;
-+        if (((VulkanFramesPriv *)hwfc->hwctx)->export_requires_dedicated)
-+            use_ded_mem = 1;
-         if (use_ded_mem)
-             ded_alloc.image = f->img[img_cnt];
- 
-@@ -2595,8 +2613,10 @@ static int switch_layout(AVHWFramesConte
+ static const VulkanOptExtension optional_device_exts[] = {
+     /* Misc or required by other extensions */
+-    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,               FF_VK_EXT_PORTABILITY_SUBSET     },
++    /* Disabled in the registry and dropped from the headers, but existing
++     * portability implementations still expose it and require it enabled */
++    { "VK_KHR_portability_subset",                            FF_VK_EXT_PORTABILITY_SUBSET     },
+     { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,                  FF_VK_EXT_PUSH_DESCRIPTOR        },
+     { VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,              FF_VK_EXT_DEVICE_DRM             },
+     { VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,              FF_VK_EXT_ATOMIC_FLOAT           },
+@@ -2638,8 +2643,10 @@ static int switch_layout(AVHWFramesConte
      cmd_buf = exec->buf;
      ff_vk_exec_start(&p->vkctx, exec);
  
@@ -826,7 +1005,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
                                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
      if (err < 0)
          return err;
-@@ -2674,11 +2694,11 @@ static int prepare_frame(AVHWFramesConte
+@@ -2717,11 +2724,11 @@ static int prepare_frame(AVHWFramesConte
      AVVulkanFramesContext *hwfc_vk = hwfc->hwctx;
      if (hwfc_vk->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
          (pmode != PREP_MODE_EXTERNAL_EXPORT) &&
@@ -842,71 +1021,24 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
  
      return switch_layout(hwfc, ectx, frame, pmode);
  }
-@@ -2850,11 +2870,12 @@ static void try_export_flags(AVHWFramesC
-     VkPhysicalDeviceImageFormatInfo2 pinfo = {
-         .sType  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-         .pNext  = !exp ? NULL : &enext,
--        .format = vk_find_format_entry(hwfc->sw_format)->vkf,
-+        .format = hwctx->format[0],
-         .type   = VK_IMAGE_TYPE_2D,
+@@ -2789,6 +2796,7 @@ static int create_frame(AVHWFramesContex
+         av_log(ctx, AV_LOG_ERROR, "Unable to allocate memory for AVVkFrame!\n");
+         return AVERROR(ENOMEM);
+     }
++    f->internal->usage = usage;
+ 
+     // TODO: check width and height for alignment in case of multiplanar (must be mod-2 if subsampled)
+ 
+@@ -2898,7 +2906,7 @@ static void try_export_flags(AVHWFramesC
          .tiling = hwctx->tiling,
          .usage  = hwctx->usage,
--        .flags  = VK_IMAGE_CREATE_ALIAS_BIT,
-+        .flags  = (hwctx->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && has_mods) ?
+         .flags  = (hwctx->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && has_mods) ?
+-                  (hwctx->img_flags) : (VkImageCreateFlags)(VK_IMAGE_CREATE_ALIAS_BIT),
 +                  (hwctx->img_flags) : hwctx->img_flags ? hwctx->img_flags : (VkImageCreateFlags)(VK_IMAGE_CREATE_ALIAS_BIT),
      };
  
      nb_mods = has_mods ? drm_mod_info->drmFormatModifierCount : 1;
-@@ -2865,9 +2886,18 @@ static void try_export_flags(AVHWFramesC
-         ret = vk->GetPhysicalDeviceImageFormatProperties2(dev_hwctx->phys_dev,
-                                                         &pinfo, &props);
- 
-+        if (has_mods)
-+            av_log(hwfc, AV_LOG_VERBOSE, "GetPhysicalDeviceImageFormatProperties2: mod[%d]=0x%llx -> %s\n",
-+                   i, (unsigned long long)phy_dev_mod_info.drmFormatModifier,
-+                   ret == VK_SUCCESS ? "OK" : "FAIL");
-         if (ret == VK_SUCCESS) {
-             *iexp |= exp;
-             *comp_handle_types |= eprops.externalMemoryProperties.compatibleHandleTypes;
-+            if (exp == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
-+                VulkanFramesPriv *fp = hwfc->hwctx;
-+                fp->export_requires_dedicated = !!(eprops.externalMemoryProperties.externalMemoryFeatures &
-+                                                  VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT);
-+            }
-         }
-     }
- }
-@@ -2895,7 +2925,8 @@ static AVBufferRef *vulkan_pool_alloc(vo
-                              ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT
-                              : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT);
- #else
--    if (p->vkctx.extensions & FF_VK_EXT_EXTERNAL_FD_MEMORY)
-+    if ((p->vkctx.extensions & FF_VK_EXT_EXTERNAL_FD_MEMORY) &&
-+        (hwctx->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT))
-         try_export_flags(hwfc, &eiinfo.handleTypes, &e,
-                          VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT);
- 
-@@ -2914,8 +2945,10 @@ static AVBufferRef *vulkan_pool_alloc(vo
-     err = create_frame(hwfc, &f, hwctx->tiling, hwctx->usage, hwctx->img_flags,
-                        hwctx->nb_layers,
-                        eiinfo.handleTypes ? &eiinfo : hwctx->create_pnext);
--    if (err)
-+    if (err) {
-+        av_log(hwfc, AV_LOG_ERROR, "vulkan_pool_alloc failed: create_frame failed: %d\n", err);
-         return NULL;
-+    }
- 
-     err = alloc_bind_mem(hwfc, f, eminfo, sizeof(*eminfo));
-     if (err)
-@@ -2943,6 +2976,7 @@ static AVBufferRef *vulkan_pool_alloc(vo
-     return avbuf;
- 
- fail:
-+    av_log(hwfc, AV_LOG_ERROR, "vulkan_pool_alloc failed with error %d\n", err);
-     vulkan_frame_free(hwfc, f);
-     return NULL;
- }
-@@ -2986,6 +3020,7 @@ static int vulkan_frames_init(AVHWFrames
+@@ -3043,6 +3051,7 @@ static int vulkan_frames_init(AVHWFrames
      VkImageUsageFlags supported_usage;
      FFVulkanFunctions *vk = &p->vkctx.vkfn;
      const struct FFVkFormatEntry *fmt;
@@ -914,7 +1046,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      int disable_multiplane = p->disable_multiplane ||
                               (hwctx->flags & AV_VK_FRAME_FLAG_DISABLE_MULTIPLANE);
      int is_lone_dpb = ((hwctx->usage & VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR) ||
-@@ -3009,6 +3044,12 @@ static int vulkan_frames_init(AVHWFrames
+@@ -3066,6 +3075,12 @@ static int vulkan_frames_init(AVHWFrames
          return AVERROR(EINVAL);
      }
  
@@ -927,22 +1059,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      if (hwctx->format[0] != VK_FORMAT_UNDEFINED) {
          if (hwctx->format[0] != fmt->vkf) {
              for (int i = 0; i < fmt->nb_images_fallback; i++) {
-@@ -3044,16 +3085,29 @@ static int vulkan_frames_init(AVHWFrames
-     }
- 
-     /* Lone DPB images do not need additional flags. */
--    if (!is_lone_dpb) {
-+    /* With DRM modifier + video profile the caller has already chosen a valid
-+     * usage/img_flags/chain; do not add usage or img_flags (supported_usage does
-+     * not consider the actual modifier or video profile). */
-+    int drm_mod_with_video = (hwctx->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
-+                              ff_vk_find_struct(hwctx->create_pnext,
-+                                                VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR));
-+
-+    if (!is_lone_dpb && !drm_mod_with_video) {
-         /* Image usage flags */
-         hwctx->usage |= supported_usage & (VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+@@ -3115,13 +3130,20 @@ static int vulkan_frames_init(AVHWFrames
                                             VK_IMAGE_USAGE_STORAGE_BIT      |
                                             VK_IMAGE_USAGE_SAMPLED_BIT);
  
@@ -959,7 +1076,13 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
              hwctx->usage |= supported_usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT;
  
          /* Enables encoding of images, if supported by format and extensions */
-@@ -3163,8 +3217,8 @@ static int vulkan_frames_init(AVHWFrames
+-        if ((supported_usage & VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR) &&
++        if (!(hwctx->usage & VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR) &&
++            (supported_usage & VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR) &&
+             (p->vkctx.extensions & FF_VK_EXT_VIDEO_ENCODE_QUEUE) &&
+             (p->vkctx.extensions & FF_VK_EXT_VIDEO_MAINTENANCE_1))
+             hwctx->usage |= VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
+@@ -3227,8 +3249,8 @@ static int vulkan_frames_init(AVHWFrames
              }
              vk->GetPhysicalDeviceFormatProperties2(dev_hwctx->phys_dev, fmt->fallback[i], &fmtp);
  
@@ -970,307 +1093,94 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
                  if (m->drmFormatModifier == drm_mod.drmFormatModifier) {
                      mod_props = m;
                      break;
-@@ -3502,7 +3556,7 @@ static int vulkan_map_from_drm_frame_des
-                         &f->flags, &f->mem[i]);
-         if (err) {
-             close(idesc.fd);
--            return err;
-+            goto fail;
+@@ -3502,6 +3524,7 @@ static int vulkan_map_from_drm_frame_des
+             goto fail;
          }
  
-         f->size[i] = req2.memoryRequirements.size;
-@@ -3636,8 +3690,13 @@ static int vulkan_map_from_drm_frame_syn
++        f->internal->usage = create_info.usage;
+         f->queue_family[i] = VK_QUEUE_FAMILY_EXTERNAL;
+         f->layout[i] = create_info.initialLayout;
+         f->access[i] = 0x0;
+@@ -3700,13 +3723,25 @@ static int vulkan_map_from_drm_frame_syn
          if (err < 0)
              return err;
  
+-        err = ff_vk_exec_add_dep_frame(&p->vkctx, exec, dst,
+-                                       VK_PIPELINE_STAGE_2_NONE,
++        /* No reference to the mapping: it references this frames context,
++         * which owns compute_exec. Unmapping waits on the frame's semaphores. */
++        AVFrame map_frame = {
++            .data[0]       = dst->data[0],
++            .hw_frames_ctx = dst->hw_frames_ctx,
++        };
++
 +        /* The imported DRM sync file only orders the external data, not this
 +         * frame's earlier use by FFmpeg. The frame may be recycled from the
 +         * pool while it is still in flight (and last used on another queue),
 +         * so the map waits on its last signal, at ALL_COMMANDS, to be ordered
 +         * after that previous use. */
-         err = ff_vk_exec_add_dep_frame(&p->vkctx, exec, dst,
--                                       VK_PIPELINE_STAGE_2_NONE,
++        err = ff_vk_exec_add_dep_frame(&p->vkctx, exec, &map_frame,
 +                                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
          if (err < 0)
              return err;
-@@ -3969,7 +4028,7 @@ static int vulkan_export_to_cuda(AVHWFra
-     return 0;
  
- fail:
--    vulkan_free_internal(dst_f);
-+    vulkan_free_internal(p, dst_f);
-     return err;
- }
+-        ff_vk_frame_barrier(&p->vkctx, exec, dst, img_bar, &nb_img_bar,
++        ff_vk_frame_barrier(&p->vkctx, exec, &map_frame, img_bar, &nb_img_bar,
+                             VK_PIPELINE_STAGE_2_NONE,
+                             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                             ((flags & AV_HWFRAME_MAP_READ) ?
+@@ -4495,7 +4530,7 @@ static int vulkan_map_from(AVHWFramesCon
  
-@@ -3980,6 +4039,7 @@ static int vulkan_transfer_data_from_cud
-     CUcontext dummy;
-     AVVkFrame *dst_f;
-     AVVkFrameInternal *dst_int;
-+    VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
-     VulkanFramesPriv *fp = hwfc->hwctx;
-     const int planes = av_pix_fmt_count_planes(hwfc->sw_format);
-     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(hwfc->sw_format);
-@@ -4058,7 +4118,7 @@ static int vulkan_transfer_data_from_cud
- 
- fail:
-     CHECK_CU(cu->cuCtxPopCurrent(&dummy));
--    vulkan_free_internal(dst_f);
-+    vulkan_free_internal(p, dst_f);
-     av_buffer_unref(&dst->buf[0]);
-     return err;
- }
-@@ -4128,6 +4188,72 @@ static VkImageAspectFlags plane_index_to
-     return VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT;
- }
- 
-+#ifdef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
-+static int vulkan_drm_export_sync_fd(AVHWFramesContext *hwfc, AVVkFrame *f,
-+                                     VulkanFramesPriv *fp, int nb_sems)
-+{
-+    int sync_fd = -1;
-+    VkResult ret;
-+    VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
-+    AVVulkanDeviceContext *hwctx = &p->p;
-+    FFVulkanFunctions *vk = &p->vkctx.vkfn;
-+
-+    if (f->internal->drm_sync_sem == VK_NULL_HANDLE) {
-+        VkExportSemaphoreCreateInfo exp_info = {
-+            .sType       = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
-+            .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-+        };
-+        VkSemaphoreTypeCreateInfo type_info = {
-+            .sType         = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-+            .pNext         = &exp_info,
-+            .semaphoreType = VK_SEMAPHORE_TYPE_BINARY,
-+        };
-+        VkSemaphoreCreateInfo sem_create = {
-+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-+            .pNext = &type_info,
-+        };
-+        ret = vk->CreateSemaphore(hwctx->act_dev, &sem_create, hwctx->alloc,
-+                                  &f->internal->drm_sync_sem);
-+        if (ret != VK_SUCCESS) {
-+            av_log(hwctx, AV_LOG_ERROR, "Failed to create DRM export semaphore: %s\n",
-+                   ff_vk_ret2str(ret));
-+            return AVERROR_EXTERNAL;
-+        }
-+    }
-+
-+    /* Submit a lightweight exec that waits on the timeline semaphore
-+     * (true last operation on the frame) and signals the binary semaphore,
-+     * so any Vulkan frame can get a SYNC_FD regardless of origin. */
-+    FFVkExecContext *exec = ff_vk_exec_get(&p->vkctx, &fp->compute_exec);
-+    if (ff_vk_exec_start(&p->vkctx, exec) >= 0) {
-+        for (int i = 0; i < nb_sems; i++)
-+            ff_vk_exec_add_dep_wait_sem(&p->vkctx, exec, f->sem[i],
-+                                        f->sem_value[i],
-+                                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
-+        ff_vk_exec_add_dep_bool_sem(&p->vkctx, exec, &f->internal->drm_sync_sem, 1,
-+                                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
-+        if (ff_vk_exec_submit(&p->vkctx, exec) >= 0) {
-+            VkSemaphoreGetFdInfoKHR get_fd_info = {
-+                .sType      = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
-+                .semaphore  = f->internal->drm_sync_sem,
-+                .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-+            };
-+            ret = vk->GetSemaphoreFdKHR(hwctx->act_dev, &get_fd_info, &sync_fd);
-+            if (ret != VK_SUCCESS) {
-+                av_log(hwctx, AV_LOG_WARNING,
-+                       "Failed to get sync fd from DRM map export semaphore: %s\n",
-+                       ff_vk_ret2str(ret));
-+                sync_fd = -1;
-+            }
-+        } else {
-+            ff_vk_exec_discard_deps(&p->vkctx, exec);
-+        }
-+    }
-+
-+    return sync_fd;
-+}
-+#endif
-+
- static int vulkan_map_to_drm(AVHWFramesContext *hwfc, AVFrame *dst,
-                              const AVFrame *src, int flags)
+ static int copy_buffer_data(AVHWFramesContext *hwfc, AVBufferRef *buf,
+                             AVFrame *swf, VkBufferImageCopy *region,
+-                            int planes, int upload)
++                            int planes, int width, int upload)
  {
-@@ -4138,15 +4264,14 @@ static int vulkan_map_to_drm(AVHWFramesC
-     AVVulkanDeviceContext *hwctx = &p->p;
-     FFVulkanFunctions *vk = &p->vkctx.vkfn;
-     VulkanFramesPriv *fp = hwfc->hwctx;
-+    const int planes = av_pix_fmt_count_planes(hwfc->sw_format);
-     const int nb_images = ff_vk_count_images(f);
-     VkImageDrmFormatModifierPropertiesEXT drm_mod = {
-         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
-     };
--    VkSemaphoreWaitInfo wait_info = {
--        .sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
--        .flags          = 0x0,
--        .semaphoreCount = nb_images,
--    };
-+    const int nb_sems = nb_images;
-+    int free_drm_desc_on_err = 1;
-+    int sync_fd = -1;
- 
-     AVDRMFrameDescriptor *drm_desc = av_mallocz(sizeof(*drm_desc));
-     if (!drm_desc)
-@@ -4156,16 +4281,36 @@ static int vulkan_map_to_drm(AVHWFramesC
-     if (err < 0)
-         goto end;
- 
--    /* Wait for the operation to finish so we can cleanly export it. */
--    wait_info.pSemaphores = f->sem;
--    wait_info.pValues     = f->sem_value;
-+#ifdef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
-+    if ((p->vkctx.extensions & FF_VK_EXT_EXTERNAL_FD_SEM) &&
-+        f->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
-+        vk->GetSemaphoreFdKHR && vk->CreateSemaphore) {
-+        err = vulkan_drm_export_sync_fd(hwfc, f, fp, nb_sems);
-+        if (err < 0)
-+            goto end;
-+        sync_fd = err;
-+        err = 0;
-+    }
-+#endif
- 
--    vk->WaitSemaphores(hwctx->act_dev, &wait_info, UINT64_MAX);
-+    if (sync_fd < 0) {
-+        VkSemaphoreWaitInfo wait_info = {
-+            .sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-+            .flags          = 0x0,
-+            .semaphoreCount = nb_sems,
-+            .pSemaphores    = f->sem,
-+            .pValues        = f->sem_value,
-+        };
-+        vk->WaitSemaphores(hwctx->act_dev, &wait_info, UINT64_MAX);
-+    }
- 
-     err = ff_hwframe_map_create(src->hw_frames_ctx, dst, src, &vulkan_unmap_to_drm, drm_desc);
-     if (err < 0)
-         goto end;
- 
-+    /* It will be freed in ff_hwframe_map_create callback */
-+    free_drm_desc_on_err = 0;
-+
-     ret = vk->GetImageDrmFormatModifierPropertiesEXT(hwctx->act_dev, f->img[0],
-                                                      &drm_mod);
-     if (ret != VK_SUCCESS) {
-@@ -4174,7 +4319,7 @@ static int vulkan_map_to_drm(AVHWFramesC
-         goto end;
-     }
- 
--    for (int i = 0; (i < nb_images) && (f->mem[i]); i++) {
-+    for (int i = 0; (i < planes) && (f->mem[i]); i++) {
-         VkMemoryGetFdInfoKHR export_info = {
-             .sType      = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
-             .memory     = f->mem[i],
-@@ -4189,12 +4334,30 @@ static int vulkan_map_to_drm(AVHWFramesC
-             goto end;
-         }
- 
-+#if HAVE_LINUX_DMA_BUF_H && defined(DMA_BUF_IOCTL_IMPORT_SYNC_FILE)
-+        if (sync_fd >= 0) {
-+            int dup_fd = dup(sync_fd);
-+            if (dup_fd >= 0) {
-+                struct dma_buf_import_sync_file import_info = {
-+                    .flags = DMA_BUF_SYNC_WRITE,
-+                    .fd = dup_fd,
-+                };
-+                if (ioctl(drm_desc->objects[i].fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import_info) < 0)
-+                    av_log(hwfc, AV_LOG_WARNING, "DMA_BUF_IOCTL_IMPORT_SYNC_FILE failed: %s\n", av_err2str(AVERROR(errno)));
-+                close(dup_fd);
-+            } else {
-+                av_log(hwfc, AV_LOG_WARNING, "dup(sync_fd) failed: %s\n", av_err2str(AVERROR(errno)));
-+            }
-+        }
-+#endif
-+
-         drm_desc->nb_objects++;
-         drm_desc->objects[i].size = f->size[i];
-         drm_desc->objects[i].format_modifier = drm_mod.drmFormatModifier;
-     }
- 
--    drm_desc->nb_layers = nb_images;
-+    /* NV12 has 2 planes but 1 image/semaphore */
-+    drm_desc->nb_layers = FFMAX(planes, nb_images);
-     for (int i = 0; i < drm_desc->nb_layers; i++) {
-         VkFormat plane_vkfmt = av_vkfmt_from_pixfmt(hwfc->sw_format)[i];
- 
-@@ -4209,13 +4372,14 @@ static int vulkan_map_to_drm(AVHWFramesC
- 
-         for (int j = 0; j < drm_desc->layers[i].nb_planes; j++) {
-             VkSubresourceLayout layout;
-+            int aspect_plane = (nb_images == 1) ? i : j;
-             VkImageSubresource sub = {
--                .aspectMask = plane_index_to_aspect(j),
-+                .aspectMask = plane_index_to_aspect(aspect_plane),
-             };
- 
-             drm_desc->layers[i].planes[j].object_index = FFMIN(i, drm_desc->nb_objects - 1);
- 
--            vk->GetImageSubresourceLayout(hwctx->act_dev, f->img[i], &sub, &layout);
-+            vk->GetImageSubresourceLayout(hwctx->act_dev, f->img[FFMIN(i, nb_images - 1)], &sub, &layout);
-             drm_desc->layers[i].planes[j].offset = layout.offset;
-             drm_desc->layers[i].planes[j].pitch  = layout.rowPitch;
-         }
-@@ -4235,13 +4399,22 @@ static int vulkan_map_to_drm(AVHWFramesC
-     dst->width   = src->width;
-     dst->height  = src->height;
-     dst->data[0] = (uint8_t *)drm_desc;
-+    dst->hw_frames_ctx = av_buffer_ref(src->hw_frames_ctx);
-+
-+    if (sync_fd >= 0)
-+        close(sync_fd);
- 
-     av_log(hwfc, AV_LOG_VERBOSE, "Mapped AVVkFrame to a DRM object!\n");
- 
-     return 0;
- 
- end:
--    av_free(drm_desc);
-+    for (int i = 0; i < drm_desc->nb_objects; i++)
-+        close(drm_desc->objects[i].fd);
-+    if (free_drm_desc_on_err)
-+        av_free(drm_desc);
-+    if (sync_fd >= 0)
-+        close(sync_fd);
-     return err;
- }
- 
-@@ -4306,6 +4479,15 @@ static int copy_buffer_data(AVHWFramesCo
      int err;
      VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
-     FFVkBuffer *vkbuf = (FFVkBuffer *)buf->data;
-+    int bytewidth[AV_NUM_DATA_POINTERS];
-+
-+    /* Copy only the visible bytes of each row, the last row of a plane
-+     * does not have to extend to the full linesize. */
-+    for (int i = 0; i < planes; i++) {
-+        bytewidth[i] = av_image_get_linesize(swf->format, swf->width, i);
-+        if (bytewidth[i] < 0)
-+            return bytewidth[i];
-+    }
+@@ -4505,7 +4540,7 @@ static int copy_buffer_data(AVHWFramesCo
+     /* Copy only the visible bytes of each row, the last row of a plane
+      * does not have to extend to the full linesize. */
+     for (int i = 0; i < planes; i++) {
+-        bytewidth[i] = av_image_get_linesize(swf->format, swf->width, i);
++        bytewidth[i] = av_image_get_linesize(swf->format, width, i);
+         if (bytewidth[i] < 0)
+             return bytewidth[i];
+     }
+@@ -4549,7 +4584,6 @@ static int get_plane_buf(AVHWFramesConte
+                          AVFrame *swf, VkBufferImageCopy *region, int upload)
+ {
+     int err;
+-    uint32_t p_w, p_h;
+     VulkanFramesPriv *fp = hwfc->hwctx;
+     VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
+     const int planes = av_pix_fmt_count_planes(swf->format);
+@@ -4558,19 +4592,11 @@ static int get_plane_buf(AVHWFramesConte
  
-     if (upload) {
-         for (int i = 0; i < planes; i++)
-@@ -4313,7 +4495,7 @@ static int copy_buffer_data(AVHWFramesCo
-                                 region[i].bufferRowLength,
-                                 swf->data[i],
-                                 swf->linesize[i],
--                                swf->linesize[i],
-+                                bytewidth[i],
-                                 region[i].imageExtent.height);
+     size_t buf_offset = 0;
+     for (int i = 0; i < planes; i++) {
+-        get_plane_wh(&p_w, &p_h, swf->format, swf->width, swf->height, i);
++        region[i].bufferOffset = buf_offset;
++        region[i].bufferRowLength = FFALIGN(FFABS(swf->linesize[i]),
++                                            p->props.properties.limits.optimalBufferCopyRowPitchAlignment);
  
-         err = ff_vk_flush_buffer(&p->vkctx, vkbuf, 0, VK_WHOLE_SIZE, 1);
-@@ -4335,7 +4517,7 @@ static int copy_buffer_data(AVHWFramesCo
-                                 swf->linesize[i],
-                                 vkbuf->mapped_mem + region[i].bufferOffset,
-                                 region[i].bufferRowLength,
--                                swf->linesize[i],
-+                                bytewidth[i],
-                                 region[i].imageExtent.height);
+-        region[i] = (VkBufferImageCopy) {
+-            .bufferOffset = buf_offset,
+-            .bufferRowLength = FFALIGN(swf->linesize[i],
+-                                       p->props.properties.limits.optimalBufferCopyRowPitchAlignment),
+-            .bufferImageHeight = p_h,
+-            .imageSubresource.layerCount = 1,
+-            .imageExtent = (VkExtent3D){ p_w, p_h, 1 },
+-            /* Rest of the fields adjusted/filled in later */
+-        };
+-
+-        buf_offset += FFALIGN(p_h*region[i].bufferRowLength,
++        buf_offset += FFALIGN(region[i].bufferImageHeight*region[i].bufferRowLength,
+                               p->props.properties.limits.optimalBufferCopyOffsetAlignment);
      }
  
-@@ -4469,10 +4651,12 @@ static int vulkan_transfer_host(AVHWFram
+@@ -4672,10 +4698,12 @@ static int vulkan_transfer_host(AVHWFram
          if (compat)
              continue;
  
@@ -1284,13 +1194,24 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
              .newLayout = VK_IMAGE_LAYOUT_GENERAL,
              .subresourceRange = {
                  .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-@@ -4594,8 +4778,27 @@ static int vulkan_transfer_frame(AVHWFra
+@@ -4766,7 +4794,6 @@ static int vulkan_transfer_frame(AVHWFra
+ {
+     int err;
+     VulkanFramesPriv *fp = hwfc->hwctx;
+-    AVVulkanFramesContext *hwctx = &fp->p;
+     VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
+     FFVulkanFunctions *vk = &p->vkctx.vkfn;
+ 
+@@ -4797,13 +4824,39 @@ static int vulkan_transfer_frame(AVHWFra
      if (swf->width > hwfc->width || swf->height > hwfc->height)
          return AVERROR(EINVAL);
  
 -    if (hwctx->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
 -        !(p->dprops.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY))
-+    int host_copy = hwctx->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
++    /* Only images we created with host transfer usage, not imports or
++     * images supplied by the user */
++    int host_copy = hwf_vk->internal &&
++                    (hwf_vk->internal->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT) &&
 +                    !(p->dprops.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY);
 +
 +    /* Host layout transitions may only originate from a host-copyable layout */
@@ -1313,32 +1234,103 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
 +    if (host_copy)
          return vulkan_transfer_host(hwfc, hwf, swf, upload);
  
-     for (int i = 0; i < av_pix_fmt_count_planes(swf->format); i++) {
-@@ -4751,6 +4954,7 @@ static int vulkan_transfer_data_to_cuda(
-     CUcontext dummy;
-     AVVkFrame *dst_f;
-     AVVkFrameInternal *dst_int;
-+    VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
-     VulkanFramesPriv *fp = hwfc->hwctx;
-     const int planes = av_pix_fmt_count_planes(hwfc->sw_format);
-     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(hwfc->sw_format);
-@@ -4831,7 +5035,7 @@ static int vulkan_transfer_data_to_cuda(
+-    for (int i = 0; i < av_pix_fmt_count_planes(swf->format); i++) {
++    /* hwdownload allocates at the frames context size, imports can be smaller */
++    int width  = FFMIN(swf->width,  hwf->width);
++    int height = FFMIN(swf->height, hwf->height);
++
++    for (int i = 0; i < planes; i++) {
+         uint32_t p_w, p_h;
+-        get_plane_wh(&p_w, &p_h, swf->format, swf->width, swf->height, i);
++        get_plane_wh(&p_w, &p_h, swf->format, width, height, i);
  
- fail:
-     CHECK_CU(cu->cuCtxPopCurrent(&dummy));
--    vulkan_free_internal(dst_f);
-+    vulkan_free_internal(p, dst_f);
-     av_buffer_unref(&dst->buf[0]);
-     return err;
- }
+         /* Buffer region for this plane */
+         region[i] = (VkBufferImageCopy) {
+@@ -4830,7 +4883,7 @@ static int vulkan_transfer_frame(AVHWFra
+         nb_bufs = 1;
+ 
+         if (upload) {
+-            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes, 1);
++            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes, width, 1);
+             if (err < 0)
+                 goto end;
+         }
+@@ -4911,7 +4964,7 @@ static int vulkan_transfer_frame(AVHWFra
+     } else if (!upload) {
+         ff_vk_exec_wait(&p->vkctx, exec);
+         if (!host_mapped)
+-            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes, 0);
++            err = copy_buffer_data(hwfc, bufs[0], swf, region, planes, width, 0);
+     }
+ 
+ end:
+Index: FFmpeg/libavutil/hwcontext_vulkan.h
+===================================================================
+--- FFmpeg.orig/libavutil/hwcontext_vulkan.h
++++ FFmpeg/libavutil/hwcontext_vulkan.h
+@@ -356,11 +356,6 @@ struct AVVkFrame {
+     uint64_t sem_value[AV_NUM_DATA_POINTERS];
+ 
+     /**
+-     * Internal data.
+-     */
+-    struct AVVkFrameInternal *internal;
+-
+-    /**
+      * Describes the binding offset of each image to the VkDeviceMemory.
+      * One per VkImage.
+      */
+@@ -372,6 +367,11 @@ struct AVVkFrame {
+      * One per VkImage.
+      */
+     uint32_t queue_family[AV_NUM_DATA_POINTERS];
++
++    /**
++     * Internal data. Not to be accessed by users in any way.
++     */
++    struct AVVkFrameInternal *internal;
+ };
+ 
+ /**
 Index: FFmpeg/libavutil/vulkan.c
 ===================================================================
 --- FFmpeg.orig/libavutil/vulkan.c
 +++ FFmpeg/libavutil/vulkan.c
-@@ -2054,13 +2054,16 @@ void ff_vk_frame_barrier(FFVulkanContext
+@@ -1918,7 +1918,8 @@ int ff_vk_create_imageview(FFVulkanConte
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+         .usage = vkfc->usage &
+                  (~(VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
+-                    VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)),
++                    VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
++                    VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)),
+     };
+     VkImageViewCreateInfo view_create_info = {
+         .sType      = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+@@ -1979,7 +1980,8 @@ int ff_vk_create_imageviews(FFVulkanCont
+             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+             .usage = vkfc->usage &
+                      (~(VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
+-                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)),
++                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
++                        VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)),
+         };
+         VkImageViewCreateInfo view_create_info = {
+             .sType      = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+@@ -2045,6 +2047,7 @@ void ff_vk_frame_barrier(FFVulkanContext
+                          uint32_t              new_qf)
+ {
+     int found = -1;
++    uint32_t src_qf, dst_qf;
+     AVVkFrame *vkf = (AVVkFrame *)pic->data[0];
+     const int nb_images = ff_vk_count_images(vkf);
+     for (int i = 0; i < e->nb_frame_deps; i++)
+@@ -2054,18 +2057,24 @@ void ff_vk_frame_barrier(FFVulkanContext
              break;
          }
  
++    src_qf = found >= 0 ? e->queue_family_dst[found] : vkf->queue_family[0];
++    dst_qf = ff_vk_barrier_dst_qf(src_qf, new_qf);
++
 +    /* Earlier submissions are ordered by the frame's semaphore, which makes
 +     * their writes available and visible, so only accesses recorded in this
 +     * command buffer belong in the source scope. */
@@ -1353,3 +1345,36 @@ Index: FFmpeg/libavutil/vulkan.c
              .dstAccessMask = new_access,
              .oldLayout = found >= 0 ? e->layout_dst[found] : vkf->layout[0],
              .newLayout = new_layout,
+-            .srcQueueFamilyIndex = found >= 0 ? e->queue_family_dst[found] : vkf->queue_family[0],
+-            .dstQueueFamilyIndex = new_qf,
++            .srcQueueFamilyIndex = src_qf,
++            .dstQueueFamilyIndex = dst_qf,
+             .image = vkf->img[i],
+             .subresourceRange = (VkImageSubresourceRange) {
+                 .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+Index: FFmpeg/libavutil/vulkan.h
+===================================================================
+--- FFmpeg.orig/libavutil/vulkan.h
++++ FFmpeg/libavutil/vulkan.h
+@@ -372,6 +372,21 @@ static inline int ff_vk_count_images(AVV
+     return cnt;
+ }
+ 
++/**
++ * If new_qf is VK_QUEUE_FAMILY_IGNORED and src_qf is a local queue family,
++ * return src_qf to keep the current owner. Otherwise return new_qf.
++ */
++static inline uint32_t ff_vk_barrier_dst_qf(uint32_t src_qf, uint32_t new_qf)
++{
++    if (new_qf == VK_QUEUE_FAMILY_IGNORED &&
++        src_qf != VK_QUEUE_FAMILY_IGNORED &&
++        src_qf != VK_QUEUE_FAMILY_EXTERNAL &&
++        src_qf != VK_QUEUE_FAMILY_FOREIGN_EXT)
++        return src_qf;
++
++    return new_qf;
++}
++
+ static inline const void *ff_vk_find_struct(const void *chain, VkStructureType stype)
+ {
+     const VkBaseInStructure *in = chain;

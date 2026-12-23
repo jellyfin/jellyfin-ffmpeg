@@ -1029,7 +1029,7 @@ static int dwa_uncompress(const EXRContext *s, const uint8_t *src, int compresse
     dc_count = AV_RL64(src + 72);
     ac_compression = AV_RL64(src + 80);
 
-    if (   compressed_size < (uint64_t)(lo_size | ac_size | dc_size | rle_csize) || compressed_size < 88LL + lo_size + ac_size + dc_size + rle_csize
+    if (   compressed_size < (uint64_t)(lo_size | ac_size | dc_size | rle_csize)
         || ac_count > (uint64_t)INT_MAX/2
     )
         return AVERROR_INVALIDDATA;
@@ -1050,7 +1050,7 @@ static int dwa_uncompress(const EXRContext *s, const uint8_t *src, int compresse
 
     bytestream2_init(&gb, src + 88, compressed_size - 88);
     skip = bytestream2_get_le16(&gb);
-    if (skip < 2)
+    if (skip < 2 || compressed_size < 88LL + skip + lo_size + ac_size + dc_size + rle_csize)
         return AVERROR_INVALIDDATA;
 
     bytestream2_skip(&gb, skip - 2);
@@ -2123,7 +2123,7 @@ static int decode_frame(AVCodecContext *avctx, AVFrame *picture,
     int i, y, ret, ymax;
     int planes;
     int out_line_size;
-    int nb_blocks;   /* nb scanline or nb tile */
+    int64_t nb_blocks;   /* nb scanline or nb tile */
     uint64_t start_offset_table;
     uint64_t start_next_scanline;
 
@@ -2255,7 +2255,7 @@ static int decode_frame(AVCodecContext *avctx, AVFrame *picture,
         if (s->tile_attr.ySize <= 0 || s->tile_attr.xSize <= 0)
             return AVERROR_INVALIDDATA;
         nb_blocks = ((s->xdelta + s->tile_attr.xSize - 1) / s->tile_attr.xSize) *
-        ((s->ydelta + s->tile_attr.ySize - 1) / s->tile_attr.ySize);
+        (int64_t)((s->ydelta + s->tile_attr.ySize - 1) / s->tile_attr.ySize);
     } else { /* scanline */
         nb_blocks = (s->ydelta + s->scan_lines_per_block - 1) /
         s->scan_lines_per_block;

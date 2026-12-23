@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git"
-SCRIPT_COMMIT="eadd00804d5f7e5cd8c85d540073198312870776"
+SCRIPT_COMMIT="57ee0cfb0e1a08d9041f77435653794c1b012be0"
 
 ffbuild_enabled() {
     [[ $TARGET == mac* ]] && return -1

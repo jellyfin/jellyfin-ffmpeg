@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/fribidi/fribidi.git"
-SCRIPT_COMMIT="5c85a174650ab8ef106ce85f13bcf2950d3fc65f"
+SCRIPT_COMMIT="15393e4937aa95bcf865d92143735746aeb654fa"
 
 ffbuild_enabled() {
     return 0

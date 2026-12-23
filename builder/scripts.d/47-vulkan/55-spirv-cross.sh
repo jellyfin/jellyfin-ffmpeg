@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/KhronosGroup/SPIRV-Cross.git"
-SCRIPT_COMMIT="1a6169566c73d3da552748fc372fe2bbb856e46e"
+SCRIPT_COMMIT="9386697ee5848b5244ebd39009568822a9d915bb"
 
 ffbuild_enabled() {
     [[ $TARGET == mac* ]] && return -1

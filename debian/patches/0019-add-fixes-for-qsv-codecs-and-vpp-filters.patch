@@ -1,3 +1,71 @@
+Index: FFmpeg/libavcodec/qsvenc.c
+===================================================================
+--- FFmpeg.orig/libavcodec/qsvenc.c
++++ FFmpeg/libavcodec/qsvenc.c
+@@ -1869,6 +1869,13 @@ int ff_qsv_enc_init(AVCodecContext *avct
+         return ret;
+     }
+ 
++    // Update AVCodecContext with actual encoding parameters
++    avctx->has_b_frames = q->param.mfx.GopRefDist > 1 ? q->param.mfx.GopRefDist - 1 : 0;
++
++    q->packet_size = FFMAX(q->packet_size,
++                           3 * q->param.mfx.FrameInfo.Width *
++                           q->param.mfx.FrameInfo.Height + (1 << 16));
++
+     q->avctx = avctx;
+ 
+     return 0;
+@@ -2526,7 +2533,8 @@ static int encode_frame(AVCodecContext *
+     pkt.bs->Data      = pkt.pkt.data;
+     pkt.bs->MaxLength = pkt.pkt.size;
+ 
+-    if (avctx->codec_id == AV_CODEC_ID_H264) {
++    if (avctx->codec_id == AV_CODEC_ID_H264 ||
++        avctx->codec_id == AV_CODEC_ID_HEVC) {
+         enc_info = av_mallocz(sizeof(*enc_info));
+         if (!enc_info)
+             goto nomem;
+@@ -2592,7 +2600,8 @@ free:
+         av_freep(&pkt.sync);
+         av_packet_unref(&pkt.pkt);
+         av_freep(&pkt.bs);
+-        if (avctx->codec_id == AV_CODEC_ID_H264) {
++        if (avctx->codec_id == AV_CODEC_ID_H264 ||
++            avctx->codec_id == AV_CODEC_ID_HEVC) {
+             av_freep(&enc_info);
+             av_freep(&enc_buf);
+         }
+@@ -2718,7 +2727,8 @@ int ff_qsv_encode(AVCodecContext *avctx,
+             goto free;
+         }
+ 
+-        if (avctx->codec_id == AV_CODEC_ID_H264) {
++        if (avctx->codec_id == AV_CODEC_ID_H264 ||
++            avctx->codec_id == AV_CODEC_ID_HEVC) {
+             enc_buf = qpkt.bs->ExtParam;
+             enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
+             ff_encode_add_stats_side_data(&qpkt.pkt,
+@@ -2730,7 +2740,8 @@ int ff_qsv_encode(AVCodecContext *avctx,
+         ret = 0;
+ 
+ free:
+-        if (avctx->codec_id == AV_CODEC_ID_H264) {
++        if (avctx->codec_id == AV_CODEC_ID_H264 ||
++            avctx->codec_id == AV_CODEC_ID_HEVC) {
+             enc_buf = qpkt.bs->ExtParam;
+             enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
+             av_freep(&enc_info);
+@@ -2770,7 +2781,8 @@ int ff_qsv_enc_close(AVCodecContext *avc
+     if (q->async_fifo) {
+         QSVPacket pkt;
+         while (av_fifo_read(q->async_fifo, &pkt, 1) >= 0) {
+-            if (avctx->codec_id == AV_CODEC_ID_H264) {
++            if (avctx->codec_id == AV_CODEC_ID_H264 ||
++                avctx->codec_id == AV_CODEC_ID_HEVC) {
+                 mfxExtBuffer **enc_buf = pkt.bs->ExtParam;
+                 mfxExtAVCEncodedFrameInfo *enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
+                 av_freep(&enc_info);
 Index: FFmpeg/libavfilter/qsvvpp.c
 ===================================================================
 --- FFmpeg.orig/libavfilter/qsvvpp.c
@@ -288,7 +356,7 @@ Index: FFmpeg/libavfilter/vf_vpp_qsv.c
      if (vpp->use_frc || vpp->use_crop || vpp->deinterlace || vpp->denoise ||
          vpp->detail || vpp->procamp || vpp->rotate || vpp->hflip ||
          inlink->w != outlink->w || inlink->h != outlink->h || in_format != vpp->out_format ||
-@@ -884,19 +936,13 @@ static const AVOption vpp_options[] = {
+@@ -891,19 +943,13 @@ static const AVOption vpp_options[] = {
      { "height", "Output video height(0=input video height, -1=keep input video aspect)", OFFSET(oh), AV_OPT_TYPE_STRING, { .str="w*ch/cw" }, 0, 255, .flags = FLAGS },
      { "format", "Output pixel format", OFFSET(output_format_str), AV_OPT_TYPE_STRING, { .str = "same" }, .flags = FLAGS },
      { "async_depth", "Internal parallelization depth, the higher the value the higher the latency.", OFFSET(qsv.async_depth), AV_OPT_TYPE_INT, { .i64 = 4 }, 0, INT_MAX, .flags = FLAGS },
@@ -309,7 +377,7 @@ Index: FFmpeg/libavfilter/vf_vpp_qsv.c
  
      { "rate", "Generate output at frame rate or field rate, available only for deinterlace mode",
        OFFSET(field_rate), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 1, FLAGS, .unit = "rate" },
-@@ -927,8 +973,9 @@ static const AVOption vpp_options[] = {
+@@ -934,8 +980,9 @@ static const AVOption vpp_options[] = {
      { "out_color_transfer", "Output color transfer characteristics",
        OFFSET(color_transfer_str),  AV_OPT_TYPE_STRING, { .str = NULL }, .flags = FLAGS },
  
@@ -320,7 +388,7 @@ Index: FFmpeg/libavfilter/vf_vpp_qsv.c
      { NULL }
  };
  
-@@ -984,19 +1031,14 @@ static const AVOption qsvscale_options[]
+@@ -991,19 +1038,14 @@ static const AVOption qsvscale_options[]
      { "h",      "Output video height(0=input video height, -1=keep input video aspect)", OFFSET(oh), AV_OPT_TYPE_STRING, { .str = "ih"   }, .flags = FLAGS },
      { "format", "Output pixel format", OFFSET(output_format_str), AV_OPT_TYPE_STRING, { .str = "same" }, .flags = FLAGS },
  
@@ -342,7 +410,7 @@ Index: FFmpeg/libavfilter/vf_vpp_qsv.c
      { NULL },
  };
  
-@@ -1021,6 +1063,7 @@ static const AVOption qsvdeint_options[]
+@@ -1028,6 +1070,7 @@ static const AVOption qsvdeint_options[]
      { "bob",   "bob algorithm",                  0, AV_OPT_TYPE_CONST,      {.i64 = MFX_DEINTERLACING_BOB}, MFX_DEINTERLACING_BOB, MFX_DEINTERLACING_ADVANCED, FLAGS, .unit = "mode"},
      { "advanced", "Motion adaptive algorithm",   0, AV_OPT_TYPE_CONST, {.i64 = MFX_DEINTERLACING_ADVANCED}, MFX_DEINTERLACING_BOB, MFX_DEINTERLACING_ADVANCED, FLAGS, .unit = "mode"},
  

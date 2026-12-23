@@ -17,7 +17,7 @@ popd
 # ICONV
 mkdir iconv
 pushd iconv
-iconv_ver="1.19"
+iconv_ver="1.19.1"
 iconv_link="https://mirrors.edge.kernel.org/gnu/libiconv/libiconv-${iconv_ver}.tar.gz"
 wget ${iconv_link} -O iconv.tar.gz
 tar xaf iconv.tar.gz
@@ -34,7 +34,7 @@ popd
 popd
 
 # LIBXML2
-git clone -b v2.15.3 --depth=1 https://github.com/GNOME/libxml2.git
+git clone -b v2.15.4 --depth=1 https://github.com/GNOME/libxml2.git
 pushd libxml2
 ./autogen.sh \
     --prefix=${FF_DEPS_PREFIX} \
@@ -47,7 +47,7 @@ make install
 popd
 
 # ZLIB
-git clone -b v1.3.2 --depth=1 https://github.com/madler/zlib.git
+git clone -b v1.4 --depth=1 https://github.com/madler/zlib.git
 pushd zlib
 ./configure \
     --prefix=${FF_DEPS_PREFIX} \
@@ -57,7 +57,7 @@ make install
 popd
 
 # FRIBIDI
-git clone -b v1.0.16 --depth=1 https://github.com/fribidi/fribidi.git
+git clone -b v1.0.18 --depth=1 https://github.com/fribidi/fribidi.git
 meson setup fribidi fribidi_build \
     --prefix=${FF_DEPS_PREFIX} \
     --cross-file=${FF_MESON_TOOLCHAIN} \
@@ -69,7 +69,7 @@ ninja -j$(nproc) -C fribidi_build install
 sed -i 's/Cflags:/Cflags: -DFRIBIDI_LIB_STATIC/' ${FF_DEPS_PREFIX}/lib/pkgconfig/fribidi.pc
 
 # FREETYPE
-git clone -b VER-2-14-3 --depth=1 https://github.com/freetype/freetype.git
+git clone -b VER-2-15-0 --depth=1 https://github.com/freetype/freetype.git
 pushd freetype
 ./autogen.sh
 ./configure \
@@ -123,7 +123,7 @@ popd
 popd
 
 # CHROMAPRINT
-git clone -b v1.6.0 --depth=1 https://github.com/acoustid/chromaprint.git
+git clone -b v1.6.2 --depth=1 https://github.com/acoustid/chromaprint.git
 pushd chromaprint
 mkdir build
 pushd build
@@ -143,7 +143,7 @@ popd
 popd
 
 # LZMA
-git clone -b v5.8.3 --depth=1 https://github.com/tukaani-project/xz.git
+git clone -b v5.8.5 --depth=1 https://github.com/tukaani-project/xz.git
 pushd xz
 ./autogen.sh --no-po4a --no-doxygen
 ./configure \
@@ -173,7 +173,7 @@ meson configure fontconfig_build
 ninja -j$(nproc) -C fontconfig_build install
 
 # HARFBUZZ
-git clone -b 14.2.1 --depth=1 https://github.com/harfbuzz/harfbuzz.git
+git clone -b 15.2.0 --depth=1 https://github.com/harfbuzz/harfbuzz.git
 meson setup harfbuzz harfbuzz_build \
     --prefix=${FF_DEPS_PREFIX} \
     --cross-file=${FF_MESON_TOOLCHAIN} \
@@ -198,7 +198,7 @@ meson configure libudfread_build
 ninja -j$(nproc) -C libudfread_build install
 
 # UNIBREAK
-git clone -b libunibreak_7_0 --depth=1 https://github.com/adah1972/libunibreak.git
+git clone -b libunibreak_8_0_1 --depth=1 https://github.com/adah1972/libunibreak.git
 pushd libunibreak
 ./bootstrap
 ./configure \
@@ -226,7 +226,7 @@ make install
 popd
 
 # LIBBLURAY
-git clone -b 1.4.1 --depth=1 https://code.videolan.org/videolan/libbluray.git
+git clone -b 1.5.2 --depth=1 https://code.videolan.org/videolan/libbluray.git
 sed -i 's/dec_init/libbluray_dec_init/g' libbluray/src/libbluray/disc/*.{c,h}
 sed -i 's/-DBLURAY_API_EXPORT/-DBLURAY_API_EXPORT_DISABLED/g' libbluray/src/meson.build
 meson setup libbluray libbluray_build \
@@ -315,7 +315,7 @@ popd
 # OPENMPT
 mkdir mpt
 pushd mpt
-mpt_ver="0.8.7"
+mpt_ver="0.8.10"
 mpt_link="https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-${mpt_ver}+release.autotools.tar.gz"
 wget ${mpt_link} -O mpt.tar.gz
 tar xaf mpt.tar.gz
@@ -346,7 +346,7 @@ make install
 popd
 
 # LIBVPX
-git clone -b v1.16.0 --depth=1 https://chromium.googlesource.com/webm/libvpx
+git clone -b v1.17.0 --depth=1 https://chromium.googlesource.com/webm/libvpx
 pushd libvpx
 export CROSS=${FF_CROSS_PREFIX}
 ./configure \
@@ -387,7 +387,7 @@ make install
 popd
 
 # X265
-x265_commit="e9b88125dc21393b3fd8d68e98083bdfb89778a8"
+x265_commit="8a37c0476b0399002f45c371bfafaea1c3176838"
 git clone https://github.com/Multicorewareinc/x265.git
 pushd x265_git
 git checkout ${x265_commit}
@@ -470,7 +470,7 @@ popd
 popd
 
 # DAV1D
-git clone -b 1.5.4 --depth=1 https://code.videolan.org/videolan/dav1d.git
+git clone -b 1.5.5 --depth=1 https://code.videolan.org/videolan/dav1d.git
 meson setup dav1d dav1d_build \
     --prefix=${FF_DEPS_PREFIX} \
     --cross-file=${FF_MESON_TOOLCHAIN} \
@@ -535,7 +535,7 @@ EOF
 popd
 
 # FFNVCODEC
-git clone -b n12.0.16.1 --depth=1 https://github.com/FFmpeg/nv-codec-headers.git
+git clone -b n12.0.16.2 --depth=1 https://github.com/FFmpeg/nv-codec-headers.git
 pushd nv-codec-headers
 make PREFIX=${FF_DEPS_PREFIX} install
 popd
@@ -543,7 +543,7 @@ popd
 # AMF
 mkdir amf-headers
 pushd amf-headers
-amf_ver="1.5.2"
+amf_ver="1.5.3"
 amf_link="https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v${amf_ver}/AMF-headers-v${amf_ver}.tar.gz"
 wget ${amf_link} -O amf.tar.gz
 tar xaf amf.tar.gz

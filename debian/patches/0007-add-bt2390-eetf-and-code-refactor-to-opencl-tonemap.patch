@@ -2022,7 +2022,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  };
  
  static int get_rgb2rgb_matrix(enum AVColorPrimaries in, enum AVColorPrimaries out,
-@@ -109,90 +179,515 @@ static int get_rgb2rgb_matrix(enum AVCol
+@@ -109,91 +179,515 @@ static int get_rgb2rgb_matrix(enum AVCol
      return 0;
  }
  
@@ -2215,6 +2215,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  
  static int tonemap_opencl_init(AVFilterContext *avctx)
  {
+-    unsigned util_init[2 * DETECTION_FRAMES + 7] = { 0 };
      TonemapOpenCLContext *ctx = avctx->priv;
 +    AVBPrint header;
 +    const char *opencl_sources[OPENCL_SOURCE_NB];
@@ -2567,7 +2568,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
      av_bprintf(&header, "#define chroma_loc %d\n", (int)ctx->chroma_loc);
  
      if (rgb2rgb_passthrough)
-@@ -200,44 +695,64 @@ static int tonemap_opencl_init(AVFilterC
+@@ -201,44 +695,64 @@ static int tonemap_opencl_init(AVFilterC
      else
          ff_opencl_print_const_matrix_3x3(&header, "rgb2rgb", rgb2rgb);
  
@@ -2652,7 +2653,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  
      av_log(avctx, AV_LOG_DEBUG, "Generated OpenCL header:\n%s\n", header.str);
      opencl_sources[0] = header.str;
-@@ -255,50 +770,291 @@ static int tonemap_opencl_init(AVFilterC
+@@ -256,52 +770,291 @@ static int tonemap_opencl_init(AVFilterC
      CL_FAIL_ON_ERROR(AVERROR(EIO), "Failed to create OpenCL "
                       "command queue %d.\n", cle);
  
@@ -2686,10 +2687,12 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
 +            goto fail;
 +        }
  
+-    // The kernel keeps its peak detection state here and expects it to
+-    // start at zero, but a buffer created without a host pointer has
+-    // undefined contents.
 -    ctx->util_mem =
--        clCreateBuffer(ctx->ocf.hwctx->context, 0,
--                       (2 * DETECTION_FRAMES + 7) * sizeof(unsigned),
--                       NULL, &cle);
+-        clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_COPY_HOST_PTR,
+-                       sizeof(util_init), util_init, &cle);
 -    CL_FAIL_ON_ERROR(AVERROR(EIO), "Failed to create util buffer: %d.\n", cle);
 +        cle = clEnqueueWriteImage(ctx->command_queue,
 +                                  ctx->dither_image,
@@ -2966,7 +2969,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
      return 0;
  }
  
-@@ -309,13 +1065,50 @@ static int launch_kernel(AVFilterContext
+@@ -312,13 +1065,50 @@ static int launch_kernel(AVFilterContext
      size_t global_work[2];
      size_t local_work[2];
      cl_int cle;
@@ -3023,7 +3026,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  
      local_work[0]  = 16;
      local_work[1]  = 16;
-@@ -339,12 +1132,10 @@ static int tonemap_opencl_filter_frame(A
+@@ -342,12 +1132,10 @@ static int tonemap_opencl_filter_frame(A
      AVFilterContext    *avctx = inlink->dst;
      AVFilterLink     *outlink = avctx->outputs[0];
      TonemapOpenCLContext *ctx = avctx->priv;
@@ -3037,7 +3040,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  
      av_log(ctx, AV_LOG_DEBUG, "Filter input: %s, %ux%u (%"PRId64").\n",
             av_get_pix_fmt_name(input->format),
-@@ -352,7 +1143,6 @@ static int tonemap_opencl_filter_frame(A
+@@ -355,7 +1143,6 @@ static int tonemap_opencl_filter_frame(A
  
      if (!input->hw_frames_ctx)
          return AVERROR(EINVAL);
@@ -3045,7 +3048,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  
      output = ff_get_video_buffer(outlink, outlink->w, outlink->h);
      if (!output) {
-@@ -364,17 +1154,66 @@ static int tonemap_opencl_filter_frame(A
+@@ -367,17 +1154,66 @@ static int tonemap_opencl_filter_frame(A
      if (err < 0)
          goto fail;
  
@@ -3118,7 +3121,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
  
      ctx->trc_in = input->color_trc;
      ctx->trc_out = output->color_trc;
-@@ -386,72 +1225,50 @@ static int tonemap_opencl_filter_frame(A
+@@ -389,72 +1225,50 @@ static int tonemap_opencl_filter_frame(A
      ctx->range_out = output->color_range;
      ctx->chroma_loc = output->chroma_location;
  
@@ -3214,7 +3217,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
      av_frame_free(&input);
      av_frame_free(&output);
      return err;
-@@ -459,62 +1276,101 @@ fail:
+@@ -462,62 +1276,101 @@ fail:
  
  static av_cold void tonemap_opencl_uninit(AVFilterContext *avctx)
  {
@@ -3363,7 +3366,7 @@ Index: FFmpeg/libavfilter/vf_tonemap_opencl.c
      { NULL }
  };
  
-@@ -540,13 +1396,14 @@ static const AVFilterPad tonemap_opencl_
+@@ -543,13 +1396,14 @@ static const AVFilterPad tonemap_opencl_
  const FFFilter ff_vf_tonemap_opencl = {
      .p.name         = "tonemap_opencl",
      .p.description  = NULL_IF_CONFIG_SMALL("Perform HDR to SDR conversion with tonemapping."),

@@ -1,0 +1,19 @@
+Index: FFmpeg/libavfilter/video.c
+===================================================================
+--- FFmpeg.orig/libavfilter/video.c
++++ FFmpeg/libavfilter/video.c
+@@ -64,8 +64,13 @@ AVFrame *ff_default_get_video_buffer2(AV
+             return NULL;
+ 
+         ret = av_hwframe_get_buffer(li->l.hw_frames_ctx, frame, 0);
+-        if (ret < 0)
++        if (ret < 0) {
+             av_frame_free(&frame);
++            return NULL;
++        }
++
++        frame->width  = w;
++        frame->height = h;
+ 
+         return frame;
+     }

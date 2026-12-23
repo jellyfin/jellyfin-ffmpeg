@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/xiph/vorbis.git"
-SCRIPT_COMMIT="68a7fc2246e734f1a311b06083fc1249551c4412"
+SCRIPT_COMMIT="1b75110b5a2754ba1931d82dd83cb822b266a21d"
 
 ffbuild_enabled() {
     return 0

@@ -48,26 +48,25 @@ static LCEVC_ColorFormat map_format(int format)
     return LCEVC_ColorFormat_Unknown;
 }
 
-static int alloc_base_frame(void *logctx, FFLCEVCContext *lcevc,
-                            const AVFrame *frame, LCEVC_PictureHandle *picture)
+static int alloc_base_frame(void *logctx, FFLCEVCContext *lcevc, const AVFrame *frame,
+                            LCEVC_PictureDesc *desc, LCEVC_PictureHandle *picture)
 {
-    LCEVC_PictureDesc desc;
     LCEVC_ColorFormat fmt = map_format(frame->format);
     LCEVC_PicturePlaneDesc planes[AV_VIDEO_MAX_PLANES] = { 0 };
     int width = frame->width - frame->crop_left - frame->crop_right;
     int height = frame->height - frame->crop_top - frame->crop_bottom;
     LCEVC_ReturnCode res;
 
-    res = LCEVC_DefaultPictureDesc(&desc, fmt, width, height);
+    res = LCEVC_DefaultPictureDesc(desc, fmt, width, height);
     if (res != LCEVC_Success)
         return AVERROR_EXTERNAL;
 
-    desc.cropTop    = frame->crop_top;
-    desc.cropBottom = frame->crop_bottom;
-    desc.cropLeft   = frame->crop_left;
-    desc.cropRight  = frame->crop_right;
-    desc.sampleAspectRatioNum  = frame->sample_aspect_ratio.num;
-    desc.sampleAspectRatioDen  = frame->sample_aspect_ratio.den;
+    desc->cropTop    = frame->crop_top;
+    desc->cropBottom = frame->crop_bottom;
+    desc->cropLeft   = frame->crop_left;
+    desc->cropRight  = frame->crop_right;
+    desc->sampleAspectRatioNum  = frame->sample_aspect_ratio.num;
+    desc->sampleAspectRatioDen  = frame->sample_aspect_ratio.den;
 
     for (int i = 0; i < AV_VIDEO_MAX_PLANES; i++) {
         planes[i].firstSample = frame->data[i];
@@ -75,7 +74,7 @@ static int alloc_base_frame(void *logctx, FFLCEVCContext *lcevc,
     }
 
     /* Allocate LCEVC Picture */
-    res = LCEVC_AllocPictureExternal(lcevc->decoder, &desc, NULL, planes, picture);
+    res = LCEVC_AllocPictureExternal(lcevc->decoder, desc, NULL, planes, picture);
     if (res != LCEVC_Success) {
         return AVERROR_EXTERNAL;
     }
@@ -110,58 +109,118 @@ static int alloc_enhanced_frame(void *logctx, FFLCEVCFrame *frame_ctx,
     return 0;
 }
 
+static int lcevc_flush_pictures(FFLCEVCContext *lcevc)
+{
+    LCEVC_PictureHandle picture;
+    LCEVC_ReturnCode res;
+
+    while (1) {
+        AVFrame *base = NULL;
+        res = LCEVC_ReceiveDecoderBase (lcevc->decoder, &picture);
+        if (res != LCEVC_Success && res != LCEVC_Again)
+            return AVERROR_EXTERNAL;
+
+        if (res == LCEVC_Again)
+            break;
+
+        LCEVC_GetPictureUserData(lcevc->decoder, picture, (void **)&base);
+        av_frame_free(&base);
+
+        res = LCEVC_FreePicture(lcevc->decoder, picture);
+        if (res != LCEVC_Success)
+            return AVERROR_EXTERNAL;
+    }
+
+    return 0;
+}
+
 static int lcevc_send_frame(void *logctx, FFLCEVCFrame *frame_ctx, const AVFrame *in)
 {
     FFLCEVCContext *lcevc = frame_ctx->lcevc;
     const AVFrameSideData *sd = av_frame_get_side_data(in, AV_FRAME_DATA_LCEVC);
     AVFrame *opaque;
     LCEVC_PictureHandle picture;
+    LCEVC_PictureDesc desc, base_desc;
     LCEVC_ReturnCode res;
-    int ret = 0;
+    int ret;
 
     if (!sd)
         return 1;
 
-    res = LCEVC_SendDecoderEnhancementData(lcevc->decoder, in->pts, sd->data, sd->size);
-    if (res != LCEVC_Success)
-        return AVERROR_EXTERNAL;
+    res = LCEVC_SendDecoderEnhancementData(lcevc->decoder, lcevc->last_pts,
+                                           sd->data, sd->size);
+    if (res != LCEVC_Success) {
+        ret = AVERROR_EXTERNAL;
+        goto end;
+    }
 
-    ret = alloc_base_frame(logctx, lcevc, in, &picture);
+    ret = alloc_base_frame(logctx, lcevc, in, &base_desc, &picture);
     if (ret < 0)
-        return ret;
+        goto fail;
 
     opaque = av_frame_clone(in);
     if (!opaque) {
         LCEVC_FreePicture(lcevc->decoder, picture);
-        return AVERROR(ENOMEM);
+        ret = AVERROR(ENOMEM);
+        goto fail;
     }
 
     res = LCEVC_SetPictureUserData(lcevc->decoder, picture, opaque);
     if (res != LCEVC_Success) {
         LCEVC_FreePicture(lcevc->decoder, picture);
         av_frame_free(&opaque);
-        return AVERROR_EXTERNAL;
+        ret = AVERROR_EXTERNAL;
+        goto fail;
     }
 
-    res = LCEVC_SendDecoderBase(lcevc->decoder, in->pts, picture, -1, opaque);
+    res = LCEVC_SendDecoderBase(lcevc->decoder, lcevc->last_pts, picture, -1, opaque);
     if (res != LCEVC_Success) {
         LCEVC_FreePicture(lcevc->decoder, picture);
         av_frame_free(&opaque);
-        return AVERROR_EXTERNAL;
+        ret = AVERROR_EXTERNAL;
+        goto fail;
+    }
+
+    res = LCEVC_PeekDecoderPictureDesc(lcevc->decoder, lcevc->last_pts, &desc);
+    if (res != LCEVC_Success ||
+        desc.width       != frame_ctx->frame->width  ||
+        desc.height      != frame_ctx->frame->height ||
+        desc.colorFormat != map_format(frame_ctx->frame->format)) {
+        if (res == LCEVC_Success &&
+            desc.width       == base_desc.width  &&
+            desc.height      == base_desc.height &&
+            desc.colorFormat == base_desc.colorFormat) {
+            av_log(logctx, AV_LOG_VERBOSE, "Passing the base picture through\n");
+            ret = 1;
+            goto fail;
+        }
+        av_log(logctx, AV_LOG_ERROR, "Output picture does not match the enhancement data\n");
+        ret = AVERROR_INVALIDDATA;
+        goto fail;
     }
 
     memset(&picture, 0, sizeof(picture));
     ret = alloc_enhanced_frame(logctx, frame_ctx, &picture);
     if (ret < 0)
-        return ret;
+        goto fail;
 
     res = LCEVC_SendDecoderPicture(lcevc->decoder, picture);
     if (res != LCEVC_Success) {
         LCEVC_FreePicture(lcevc->decoder, picture);
-        return AVERROR_EXTERNAL;
+        ret = AVERROR_EXTERNAL;
+        goto fail;
     }
 
-    return 0;
+    ret = 0;
+    goto end;
+fail:
+    LCEVC_SkipDecoder(lcevc->decoder, lcevc->last_pts);
+    LCEVC_SynchronizeDecoder(lcevc->decoder, 0);
+    lcevc_flush_pictures(lcevc);
+end:
+    lcevc->last_pts++;
+
+    return ret;
 }
 
 static int generate_output(void *logctx, FFLCEVCFrame *frame_ctx, AVFrame *out)
@@ -207,31 +266,6 @@ static int generate_output(void *logctx, FFLCEVCFrame *frame_ctx, AVFrame *out)
     res = LCEVC_FreePicture(lcevc->decoder, picture);
     if (res != LCEVC_Success)
         return AVERROR_EXTERNAL;
-
-    return 0;
-}
-
-static int lcevc_flush_pictures(FFLCEVCContext *lcevc)
-{
-    LCEVC_PictureHandle picture;
-    LCEVC_ReturnCode res;
-
-    while (1) {
-        AVFrame *base = NULL;
-        res = LCEVC_ReceiveDecoderBase (lcevc->decoder, &picture);
-        if (res != LCEVC_Success && res != LCEVC_Again)
-            return AVERROR_EXTERNAL;
-
-        if (res == LCEVC_Again)
-            break;
-
-        LCEVC_GetPictureUserData(lcevc->decoder, picture, (void **)&base);
-        av_frame_free(&base);
-
-        res = LCEVC_FreePicture(lcevc->decoder, picture);
-        if (res != LCEVC_Success)
-            return AVERROR_EXTERNAL;
-    }
 
     return 0;
 }
@@ -331,27 +365,29 @@ int ff_lcevc_process(void *logctx, AVFrame *frame)
 }
 
 int ff_lcevc_parse_frame(FFLCEVCContext *lcevc, const AVFrame *frame,
+                         enum AVPixelFormat *base_format,
                          int *width, int *height, void *logctx)
 {
     LCEVCRawProcessBlock *block = NULL;
-    LCEVCRawGlobalConfig *gc = NULL;
-    AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_LCEVC);
+    const LCEVCRawGlobalConfig *gc;
+    const AVFrameSideData *sd = av_frame_get_side_data(frame, AV_FRAME_DATA_LCEVC);
     int ret;
 
-    ret = ff_cbs_read(lcevc->cbc, lcevc->frag, sd->buf, sd->data, sd->size);
+    ret = ff_cbs_read(lcevc->cbc, lcevc->frag, NULL, sd->data, sd->size);
     if (ret < 0) {
         av_log(logctx, AV_LOG_ERROR, "Failed to parse Access Unit.\n");
         goto end;
     }
 
     ret = ff_cbs_lcevc_find_process_block(lcevc->cbc, lcevc->frag,
-                                          LCEVC_PAYLOAD_TYPE_GLOBAL_CONFIG, &block);
+                                          LCEVC_PAYLOAD_TYPE_GLOBAL_CONFIG, NULL, &block);
     if (ret < 0) {
         ret = 0;
         goto end;
     }
 
     gc = block->payload;
+    *base_format = ff_lcevc_depth_type[gc->base_depth_type][gc->chroma_sampling_type];
     if (gc->resolution_type < 63) {
         *width  = ff_lcevc_resolution_type[gc->resolution_type].width;
         *height = ff_lcevc_resolution_type[gc->resolution_type].height;

@@ -8656,6 +8656,14 @@ Valid range is 0 to 0.3.
 Set threshold B for 3rd plane. Default is 0.04.
 Valid range is 0 to 5.
 
+@item 3a
+Set threshold A for 4th plane. Default is 0.02.
+Valid range is 0 to 0.3.
+
+@item 3b
+Set threshold B for 4th plane. Default is 0.04.
+Valid range is 0 to 5.
+
 Threshold A is designed to react on abrupt changes in the input signal and
 threshold B is designed to react on continuous changes in the input signal.
 
@@ -8677,7 +8685,8 @@ will continue processing other side of frames if they are equal or below thresho
 @item 0s
 @item 1s
 @item 2s
-Set sigma for 1st plane, 2nd plane or 3rd plane. Default is 32767.
+@item 3s
+Set sigma for 1st plane, 2nd plane, 3rd plane or 4th plane. Default is 32767.
 Valid range is from 0 to 32767.
 This options controls weight for each pixel in radius defined by size.
 Default value means every pixel have same weight.
@@ -10792,13 +10801,13 @@ It accepts the following parameters:
 @table @option
 @item w, out_w
 The width of the output video. It defaults to @code{iw}.
-This expression is evaluated only once during the filter
-configuration, or when the @samp{w} or @samp{out_w} command is sent.
+This expression is evaluated during the filter configuration, when the
+@samp{w} or @samp{out_w} command is sent, or when the input frame size changes.
 
 @item h, out_h
 The height of the output video. It defaults to @code{ih}.
-This expression is evaluated only once during the filter
-configuration, or when the @samp{h} or @samp{out_h} command is sent.
+This expression is evaluated during the filter configuration, when the
+@samp{h} or @samp{out_h} command is sent, or when the input frame size changes.
 
 @item x
 The horizontal position, in the input video, of the left edge of the output
@@ -30197,7 +30206,7 @@ value is "25".
 @item c0, c1, c2, c3, c4, c5, c6, c7
 Set 8 colors. Default values for colors is to pick random one.
 
-@item x0, y0, y0, y1
+@item x0, y0, x1, y1
 Set gradient line source and destination points. If negative or out of range, random ones
 are picked.
 
@@ -34189,6 +34198,9 @@ receives messages sent through a network interface defined by the
 Default value of this option is @file{tcp://localhost:5555}. You may
 want to alter this value to your needs, but do not forget to escape any
 ':' signs (see @ref{filtergraph escaping}).
+
+Commands are not authenticated, protect a non-loopback
+@option{bind_address} with a firewall.
 
 The received message must be in the form:
 @example

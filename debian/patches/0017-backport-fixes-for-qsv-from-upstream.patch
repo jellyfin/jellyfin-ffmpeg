@@ -1,54 +1,135 @@
+Index: FFmpeg/libavcodec/qsvdec.c
+===================================================================
+--- FFmpeg.orig/libavcodec/qsvdec.c
++++ FFmpeg/libavcodec/qsvdec.c
+@@ -417,6 +417,7 @@ static int qsv_decode_init_context(AVCod
+         ret = av_image_get_buffer_size(avctx->pix_fmt, FFALIGN(avctx->coded_width, 128), FFALIGN(avctx->coded_height, 64), 1);
+         if (ret < 0)
+             return ret;
++        av_buffer_pool_uninit(&q->pool);
+         q->pool = av_buffer_pool_init(ret, av_buffer_allocz);
+     }
+     return 0;
+@@ -572,6 +573,23 @@ static void qsv_clear_unused_frames(QSVC
+     }
+ }
+ 
++static void qsv_clear_async(QSVContext *q)
++{
++    QSVAsyncFrame aframe;
++
++    if (q->async_fifo) {
++        while (av_fifo_read(q->async_fifo, &aframe, 1) >= 0) {
++            aframe.frame->queued -= 1;
++            av_freep(&aframe.sync);
++        }
++    }
++
++    qsv_clear_unused_frames(q);
++
++    q->zero_consume_run = 0;
++    q->reinit_flag = 0;
++}
++
+ static int get_surface(AVCodecContext *avctx, QSVContext *q, mfxFrameSurface1 **surf)
+ {
+     QSVFrame *frame, **last;
+@@ -997,7 +1015,7 @@ static int qsv_process_data(AVCodecConte
+     enum AVPixelFormat pix_fmt = AV_PIX_FMT_NV12;
+ 
+     if (!pkt->size)
+-        return qsv_decode(avctx, q, frame, got_frame, pkt);
++        return q->initialized ? qsv_decode(avctx, q, frame, got_frame, pkt) : 0;
+ 
+     /* TODO: flush delayed frames on reinit */
+ 
+@@ -1209,6 +1227,7 @@ static void qsv_decode_flush(AVCodecCont
+     QSVDecContext *s = avctx->priv_data;
+ 
+     qsv_clear_buffers(s);
++    qsv_clear_async(&s->qsv);
+ 
+     s->qsv.orig_pix_fmt = AV_PIX_FMT_NONE;
+     s->qsv.initialized = 0;
 Index: FFmpeg/libavcodec/qsvenc.c
 ===================================================================
 --- FFmpeg.orig/libavcodec/qsvenc.c
 +++ FFmpeg/libavcodec/qsvenc.c
-@@ -1840,6 +1840,9 @@ int ff_qsv_enc_init(AVCodecContext *avct
-         return ret;
-     }
+@@ -2660,6 +2660,10 @@ int ff_qsv_encode(AVCodecContext *avctx,
+         do {
+             ret = MFXVideoCORE_SyncOperation(q->session, *qpkt.sync, 1000);
+         } while (ret == MFX_WRN_IN_EXECUTION);
++        if (ret < 0) {
++            ret = ff_qsv_print_error(avctx, ret, "Error while encoding");
++            goto free;
++        }
  
-+    // Update AVCodecContext with actual encoding parameters
-+    avctx->has_b_frames = q->param.mfx.GopRefDist > 1 ? q->param.mfx.GopRefDist - 1 : 0;
+         qpkt.pkt.dts  = av_rescale_q(qpkt.bs->DecodeTimeStamp, (AVRational){1, 90000}, avctx->time_base);
+         qpkt.pkt.pts  = av_rescale_q(qpkt.bs->TimeStamp,       (AVRational){1, 90000}, avctx->time_base);
+@@ -2681,7 +2685,8 @@ int ff_qsv_encode(AVCodecContext *avctx,
+             av_log(avctx, AV_LOG_WARNING, "Unknown FrameType, set pict_type to AV_PICTURE_TYPE_NONE.\n");
+         } else {
+             av_log(avctx, AV_LOG_ERROR, "Invalid FrameType:%d.\n", qpkt.bs->FrameType);
+-            return AVERROR_INVALIDDATA;
++            ret = AVERROR_INVALIDDATA;
++            goto free;
+         }
+ 
+         if (avctx->codec_id == AV_CODEC_ID_H264) {
+@@ -2689,15 +2694,23 @@ int ff_qsv_encode(AVCodecContext *avctx,
+             enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
+             ff_encode_add_stats_side_data(&qpkt.pkt,
+                 enc_info->QP * FF_QP2LAMBDA, NULL, 0, pict_type);
++        }
 +
-     q->avctx = avctx;
- 
-     return 0;
-@@ -2497,7 +2500,8 @@ static int encode_frame(AVCodecContext *
-     pkt.bs->Data      = pkt.pkt.data;
-     pkt.bs->MaxLength = pkt.pkt.size;
- 
--    if (avctx->codec_id == AV_CODEC_ID_H264) {
-+    if (avctx->codec_id == AV_CODEC_ID_H264 ||
-+        avctx->codec_id == AV_CODEC_ID_HEVC) {
-         enc_info = av_mallocz(sizeof(*enc_info));
-         if (!enc_info)
-             goto nomem;
-@@ -2563,7 +2567,8 @@ free:
-         av_freep(&pkt.sync);
-         av_packet_unref(&pkt.pkt);
-         av_freep(&pkt.bs);
--        if (avctx->codec_id == AV_CODEC_ID_H264) {
-+        if (avctx->codec_id == AV_CODEC_ID_H264 ||
-+            avctx->codec_id == AV_CODEC_ID_HEVC) {
++        av_packet_move_ref(pkt, &qpkt.pkt);
++        *got_packet = 1;
++        ret = 0;
++
++free:
++        if (avctx->codec_id == AV_CODEC_ID_H264) {
++            enc_buf = qpkt.bs->ExtParam;
++            enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
              av_freep(&enc_info);
              av_freep(&enc_buf);
          }
-@@ -2684,7 +2689,8 @@ int ff_qsv_encode(AVCodecContext *avctx,
-             return AVERROR_INVALIDDATA;
-         }
+         av_freep(&qpkt.bs);
+         av_freep(&qpkt.sync);
+-
+-        av_packet_move_ref(pkt, &qpkt.pkt);
+-
+-        *got_packet = 1;
++        av_packet_unref(&qpkt.pkt);
++        return ret;
+     }
  
--        if (avctx->codec_id == AV_CODEC_ID_H264) {
-+        if (avctx->codec_id == AV_CODEC_ID_H264 ||
-+            avctx->codec_id == AV_CODEC_ID_HEVC) {
-             enc_buf = qpkt.bs->ExtParam;
-             enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
-             ff_encode_add_stats_side_data(&qpkt.pkt,
-@@ -2728,7 +2734,8 @@ int ff_qsv_enc_close(AVCodecContext *avc
-     if (q->async_fifo) {
-         QSVPacket pkt;
-         while (av_fifo_read(q->async_fifo, &pkt, 1) >= 0) {
--            if (avctx->codec_id == AV_CODEC_ID_H264) {
-+            if (avctx->codec_id == AV_CODEC_ID_H264 ||
-+                avctx->codec_id == AV_CODEC_ID_HEVC) {
-                 mfxExtBuffer **enc_buf = pkt.bs->ExtParam;
-                 mfxExtAVCEncodedFrameInfo *enc_info = (mfxExtAVCEncodedFrameInfo *)(*enc_buf);
-                 av_freep(&enc_info);
+     return 0;
+Index: FFmpeg/libavfilter/vf_vpp_qsv.c
+===================================================================
+--- FFmpeg.orig/libavfilter/vf_vpp_qsv.c
++++ FFmpeg/libavfilter/vf_vpp_qsv.c
+@@ -753,13 +753,20 @@ static int activate(AVFilterContext *ctx
+         if (in || qsv->eof) {
+             ret = ff_qsvvpp_filter_frame(qsv, inlink, in, in);
+             av_frame_free(&in);
+-            if (ret == AVERROR(EAGAIN))
+-                goto not_ready;
+-            else if (ret < 0)
++            if (ret < 0 && ret != AVERROR(EAGAIN))
+                 return ret;
+ 
+-            if (qsv->eof)
++            if (qsv->eof) {
++                /* The last frame can come with the eof, it was submitted
++                 * after the queued frames were drained, drain it too */
++                ret = ff_qsvvpp_filter_frame(qsv, inlink, NULL, NULL);
++                if (ret < 0)
++                    return ret;
+                 goto eof;
++            }
++
++            if (ret == AVERROR(EAGAIN))
++                goto not_ready;
+ 
+             if (qsv->got_frame) {
+                 qsv->got_frame = 0;

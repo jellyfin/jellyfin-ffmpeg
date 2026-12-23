@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/GNOME/libxml2.git"
-SCRIPT_COMMIT="a7511af09f99995cdf81994db21f4eba564276b5"
+SCRIPT_COMMIT="3acad2a5e40c0aad4ba66d5233424e0916d74460"
 
 ffbuild_enabled() {
     return 0

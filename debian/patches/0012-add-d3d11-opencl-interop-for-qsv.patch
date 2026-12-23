@@ -261,19 +261,20 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
  static void opencl_unmap_from_d3d11(AVHWFramesContext *dst_fc,
                                      HWMapDescriptor *hwmap)
  {
-@@ -3101,6 +3316,11 @@ static int opencl_map_to(AVHWFramesConte
-             return opencl_map_from_dxva2(hwfc, dst, src, flags);
+@@ -3105,6 +3320,12 @@ static int opencl_map_to(AVHWFramesConte
+         break;
  #endif
  #if HAVE_OPENCL_D3D11
 +#if CONFIG_LIBMFX
 +    case AV_PIX_FMT_QSV:
 +        if (priv->d3d11_qsv_mapping_usable)
 +            return opencl_map_from_d3d11_qsv(hwfc, dst, src, flags);
++        break;
 +#endif
      case AV_PIX_FMT_D3D11:
          if (priv->d3d11_mapping_usable)
              return opencl_map_from_d3d11(hwfc, dst, src, flags);
-@@ -3155,6 +3375,12 @@ static int opencl_frames_derive_to(AVHWF
+@@ -3161,6 +3382,12 @@ static int opencl_frames_derive_to(AVHWF
          break;
  #endif
  #if HAVE_OPENCL_D3D11

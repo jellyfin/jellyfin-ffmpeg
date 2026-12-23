@@ -3,7 +3,7 @@
 _realname=libbluray
 pkgbase=mingw-w64-jellyfin-${_realname}
 pkgname="${MINGW_PACKAGE_PREFIX}-jellyfin-${_realname}"
-pkgver=1.4.1
+pkgver=1.5.2
 pkgrel=1
 pkgdesc="Library to access Blu-Ray disks for video playback (mingw-w64)"
 arch=('any')
@@ -18,15 +18,18 @@ depends=("${MINGW_PACKAGE_PREFIX}-jellyfin-libxml2"
 makedepends=(
   "${MINGW_PACKAGE_PREFIX}-meson"
   "${MINGW_PACKAGE_PREFIX}-pkgconf"
-  "${MINGW_PACKAGE_PREFIX}-cc")
-source=(https://download.videolan.org/pub/videolan/libbluray/${pkgver}/${_realname}-${pkgver}.tar.xz)
-sha256sums=('76b5dc40097f28dca4ebb009c98ed51321b2927453f75cc72cf74acd09b9f449')
+  "${MINGW_PACKAGE_PREFIX}-cc"
+  "git")
+# Release tarballs for 1.5.1+ are not published yet, use the git tag
+source=("${_realname}-${pkgver}"::"git+https://code.videolan.org/videolan/${_realname}.git#tag=${pkgver}")
+sha256sums=('SKIP')
 
 export MINGW_TOOLCHAIN_PREFIX="${MINGW_PREFIX}"
 export FF_MINGW_PREFIX="${MINGW_TOOLCHAIN_PREFIX}/ffbuild"
 
 prepare() {
   cd "${_realname}-${pkgver}"
+  git submodule update --init --recursive --depth=1
   sed -i 's/dec_init/libbluray_dec_init/g' src/libbluray/disc/*.c src/libbluray/disc/*.h
 }
 

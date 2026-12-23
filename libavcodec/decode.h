@@ -47,7 +47,11 @@ typedef struct FrameDecodeData {
 
     /**
      * Per-frame private data for hwaccels.
+     *
+     * Same as @ref post_process, but used only by some hwaccels to retrieve or
+     * finalize frames, and executed first.
      */
+    int (*hwaccel_priv_post_process)(void *logctx, AVFrame *frame);
     void *hwaccel_priv;
     void (*hwaccel_priv_free)(void *priv);
 } FrameDecodeData;
@@ -253,5 +257,14 @@ struct AVExifMetadata;
  */
 int ff_decode_exif_attach_ifd(AVCodecContext *avctx, AVFrame *frame,
                               const struct AVExifMetadata *ifd);
+
+/**
+ * Get the data of a subtitle packet followed by a 0 byte.
+ *
+ * @return avpkt->data if avpkt->size <= 0 or its first padding byte is 0,
+ *         otherwise a copy valid until the decode callback returns,
+ *         NULL on allocation failure
+ */
+const char *ff_decode_subtitle_text(AVCodecContext *avctx, const AVPacket *avpkt);
 
 #endif /* AVCODEC_DECODE_H */

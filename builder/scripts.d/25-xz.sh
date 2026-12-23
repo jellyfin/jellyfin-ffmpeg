@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/tukaani-project/xz.git"
-SCRIPT_COMMIT="v5.8.3"
+SCRIPT_COMMIT="v5.8.5"
 SCRIPT_TAGFILTER="v?.*.*"
 
 ffbuild_enabled() {

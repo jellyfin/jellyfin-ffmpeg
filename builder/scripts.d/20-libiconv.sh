@@ -2,12 +2,12 @@
 
 #SCRIPT_ORIG="https://git.savannah.gnu.org/git/libiconv.git"
 SCRIPT_REPO="https://skia.googlesource.com/third_party/libiconv"
-SCRIPT_COMMIT="v1.19"
+SCRIPT_COMMIT="v1.19.1"
 SCRIPT_TAGFILTER="v?.*"
 
 SCRIPT_ORIG2="git://git.savannah.gnu.org/gnulib.git"
 SCRIPT_REPO2="https://github.com/coreutils/gnulib.git"
-SCRIPT_COMMIT2="5926e89900ffe4c850dd026fb634c15bf3cee526"
+SCRIPT_COMMIT2="6a9e2aa0c36f82c8b94dc7f80c2983a8ad326fc7"
 
 ffbuild_enabled() {
     return 0

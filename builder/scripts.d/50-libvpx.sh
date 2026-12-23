@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://chromium.googlesource.com/webm/libvpx"
-SCRIPT_COMMIT="1024874c5919305883187e2953de8fcb4c3d7fa6"
+SCRIPT_COMMIT="6df3ec34557879fff673706f4a1d9fbd0f3a6f0e"
 
 ffbuild_enabled() {
     return 0

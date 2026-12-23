@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/xorg/lib/libxrender.git"
-SCRIPT_COMMIT="f32afe9f877ae032c6bc9c27b17b7978b1b4c856"
+SCRIPT_COMMIT="7f64a04488203ad2058453f209b7a115f73e5ceb"
 
 ffbuild_enabled() {
     [[ $TARGET != linux* ]] && return -1

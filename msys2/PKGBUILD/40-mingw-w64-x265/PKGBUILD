@@ -23,7 +23,7 @@ msys2_references=(
   "cpe: cpe:/a:multicorewareinc:x265"
   "cpe: cpe:/a:multicorewareinc:x265_high_efficiency_video_coding"
 )
-_commit="e9b88125dc21393b3fd8d68e98083bdfb89778a8"
+_commit="8a37c0476b0399002f45c371bfafaea1c3176838"
 source=("${_realname}"::"git+https://github.com/Multicorewareinc/x265.git#commit=${_commit}"
         "0001-missing-include.patch")
 sha256sums=('SKIP'
