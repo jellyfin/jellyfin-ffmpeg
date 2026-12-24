@@ -1,6 +1,6 @@
 #!/bin/bash
 
-SCRIPT_REPO="https://gitlab.freedesktop.org/wtaymans/fdk-aac-stripped.git"
+SCRIPT_REPO="https://gitlab.freedesktop.org/nyanmisaka/fdk-aac-stripped.git"
 SCRIPT_COMMIT="9896ddc0d08bb3f764f01d5e372bec1c068ad8f5"
 
 ffbuild_enabled() {

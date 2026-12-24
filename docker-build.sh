@@ -313,7 +313,7 @@ prepare_extra_common() {
     mkdir fdk-aac-stripped
     pushd fdk-aac-stripped
     fdk_aac_ver="stripped5"
-    fdk_aac_link="https://gitlab.freedesktop.org/wtaymans/fdk-aac-stripped/-/archive/${fdk_aac_ver}/fdk-aac-stripped-${fdk_aac_ver}.tar.gz"
+    fdk_aac_link="https://gitlab.freedesktop.org/nyanmisaka/fdk-aac-stripped/-/archive/${fdk_aac_ver}/fdk-aac-stripped-${fdk_aac_ver}.tar.gz"
     wget ${fdk_aac_link} -O fdk-aac-stripped.tar.gz
     tar xaf fdk-aac-stripped.tar.gz
     pushd fdk-aac-stripped-${fdk_aac_ver}
