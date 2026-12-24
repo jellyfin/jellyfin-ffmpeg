@@ -2,7 +2,7 @@ Index: FFmpeg/configure
 ===================================================================
 --- FFmpeg.orig/configure
 +++ FFmpeg/configure
-@@ -3076,6 +3076,8 @@ ac3_decoder_select="ac3_parser ac3dsp bs
+@@ -3077,6 +3077,8 @@ ac3_decoder_select="ac3_parser ac3dsp bs
  ac3_fixed_decoder_select="ac3_parser ac3dsp bswapdsp"
  ac3_encoder_select="ac3dsp audiodsp me_cmp"
  ac3_fixed_encoder_select="ac3dsp audiodsp me_cmp"
@@ -11,7 +11,7 @@ Index: FFmpeg/configure
  acelp_kelvin_decoder_select="audiodsp celp_math"
  adpcm_circus_decoder_deps="lgpl_gpl"
  adpcm_g722_decoder_select="g722dsp"
-@@ -3698,6 +3700,7 @@ vvc_qsv_decoder_select="vvc_mp4toannexb_
+@@ -3699,6 +3701,7 @@ vvc_qsv_decoder_select="vvc_mp4toannexb_
  
  # parsers
  aac_parser_select="adts_header mpeg4audio"
@@ -155,7 +155,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 ===================================================================
 --- /dev/null
 +++ FFmpeg/libavcodec/ac4dec.c
-@@ -0,0 +1,6763 @@
+@@ -0,0 +1,7027 @@
 +/*
 + * This file is placed in the public domain.
 + *
@@ -200,8 +200,10 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +#include "unary.h"
 +
 +#define MAX_QMF_TSLOTS 32
++#define MAX_SBG_MASTER 22
 +#define MAX_QMF_BANDS 64
 +#define MAX_SBG_NOISE 5
++#define MAX_SBG_PATCHES 5
 +#define MAX_ATSG_NOISE 2
 +#define MAX_ASPX_SIGNAL 5
 +
@@ -332,24 +334,24 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    uint8_t aspx_fic_used_in_sfb[MAX_QMF_TSLOTS];
 +    uint8_t aspx_tic_used_in_slot[MAX_QMF_TSLOTS];
 +    int     aspx_xover_subband_offset;
-+    int     aspx_balance;
++    uint8_t aspx_balance;
 +
 +    uint8_t atsg_freqres[MAX_ASPX_SIGNAL];
 +    uint8_t atsg_sig[MAX_ASPX_SIGNAL+1];
 +    uint8_t atsg_noise[MAX_ASPX_SIGNAL];
 +    int     previous_stop_pos;
 +
-+    int     sbg_noise[MAX_SBG_NOISE];
++    int     sbg_noise[MAX_SBG_NOISE + 1];
 +    int     sbg_sig_lowres[24];
 +    int     sbg_sig_highres[24];
 +    int     sbg_lim[32];
-+    int     sbg_patches[MAX_SBG_NOISE];
-+    int     sbg_patch_num_sb[MAX_SBG_NOISE];
-+    int     sbg_patch_start_sb[MAX_SBG_NOISE];
-+    int     sbg_master[24];
++    int     sbg_patches[MAX_SBG_PATCHES + 1];
++    int     sbg_patch_num_sb[MAX_SBG_PATCHES + 1];
++    int     sbg_patch_start_sb[MAX_SBG_PATCHES + 1];
++    int     sbg_master[MAX_SBG_MASTER + 1];
 +
-+    int     num_sbg_sig[6];
-+    int     sbg_sig[6][24];
++    int     num_sbg_sig[2];
++    int     sbg_sig[2][24];
 +    int     num_sbg_patches;
 +    int     num_sbg_lim;
 +
@@ -425,7 +427,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    DECLARE_ALIGNED(32, float, Q_low)[2][MAX_QMF_TSLOTS+6][MAX_QMF_BANDS];
 +    DECLARE_ALIGNED(32, float, Q_low_prev)[2][MAX_QMF_TSLOTS+6][MAX_QMF_BANDS];
 +    DECLARE_ALIGNED(32, float, Q_low_ext)[2][MAX_QMF_TSLOTS+10][MAX_QMF_BANDS];
-+    DECLARE_ALIGNED(32, float, Q_high)[2][MAX_QMF_TSLOTS+4][MAX_QMF_BANDS];
++    DECLARE_ALIGNED(32, float, Q_high)[2][MAX_QMF_TSLOTS][MAX_QMF_BANDS];
 +    DECLARE_ALIGNED(32, float, cov)[MAX_QMF_BANDS][3][3][2];
 +    DECLARE_ALIGNED(32, float, alpha0)[MAX_QMF_BANDS][2];
 +    DECLARE_ALIGNED(32, float, alpha1)[MAX_QMF_BANDS][2];
@@ -434,12 +436,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +} SubstreamChannel;
 +
 +typedef struct Substream {
-+    int     codec_mode;
-+    int     im_codec_mode;
-+    int     core_5ch_grouping;
-+    int     use_sap_add_ch;
++    uint8_t codec_mode;
++    uint8_t im_codec_mode;
++    uint8_t core_5ch_grouping;
++    uint8_t use_sap_add_ch;
 +
-+    int     aspx_quant_mode_env;
++    uint8_t aspx_quant_mode_env;
 +    int     aspx_start_freq;
 +    int     prev_aspx_start_freq;
 +    int     aspx_stop_freq;
@@ -472,10 +474,10 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    float   matrix_stereo[16][128][2][2];
 +    int8_t  alpha_q[16][128];
 +
-+    int     spec_frontend_l;
-+    int     spec_frontend_r;
-+    int     spec_frontend_m;
-+    int     spec_frontend_s;
++    uint8_t spec_frontend_l;
++    uint8_t spec_frontend_r;
++    uint8_t spec_frontend_m;
++    uint8_t spec_frontend_s;
 +
 +    DECLARE_ALIGNED(32, float, g_sum)[MAX_QMF_TSLOTS];
 +
@@ -958,7 +960,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    int read_more;
 +
 +    do {
-+        value += get_bits(gb, bits);
++        int ret = get_bits(gb, bits);
++
++        if ((value + (int64_t)ret) > INT_MAX)
++            return AVERROR_INVALIDDATA;
++
++        value += ret;
 +        read_more = get_bits1(gb);
 +        if (read_more) {
 +            value <<= bits;
@@ -1030,8 +1037,16 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    GetBitContext *gb = &s->gbc;
 +
 +    e->substream_index = get_bits(gb, 2);
-+    if (e->substream_index == 3)
-+        e->substream_index += variable_bits(gb, 2);
++    if (e->substream_index == 3) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (e->substream_index >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++
++        e->substream_index += ret;
++    }
 +
 +    return 0;
 +}
@@ -1059,14 +1074,28 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    GetBitContext *gb = &s->gbc;
 +
 +    e->version = get_bits(gb, 2);
-+    if (e->version == 3)
-+        e->version += variable_bits(gb, 2);
-+    e->key_id = get_bits(gb, 3);
-+    if (e->key_id == 7)
-+        e->key_id += variable_bits(gb, 3);
++    if (e->version == 3) {
++        int ret = variable_bits(gb, 2);
 +
-+    if (get_bits1(gb))
-+        emdf_payloads_substream_info(s, e);
++        if (ret < 0)
++            return ret;
++        e->version += ret;
++    }
++    e->key_id = get_bits(gb, 3);
++    if (e->key_id == 7) {
++        int ret = variable_bits(gb, 3);
++
++        if (ret < 0)
++            return ret;
++        e->key_id += ret;
++    }
++
++    if (get_bits1(gb)) {
++        int ret = emdf_payloads_substream_info(s, e);
++
++        if (ret < 0)
++            return ret;
++    }
 +
 +    emdf_protection(s, e);
 +
@@ -1100,8 +1129,16 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    if (substream_present) {
 +        ssi->hsf_ext_substream_index = get_bits(gb, 2);
-+        if (ssi->hsf_ext_substream_index == 3)
-+            ssi->hsf_ext_substream_index += variable_bits(gb, 2);
++        if (ssi->hsf_ext_substream_index == 3) {
++            int ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (ssi->hsf_ext_substream_index >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++
++            ssi->hsf_ext_substream_index += ret;
++        }
 +    }
 +
 +    return 0;
@@ -1120,8 +1157,16 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        return AVERROR_INVALIDDATA;
 +    }
 +
-+    if (ssi->channel_mode == 16)
-+        ssi->channel_mode += variable_bits(gb, 2);
++    if (ssi->channel_mode == 16) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (ssi->channel_mode >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++
++        ssi->channel_mode += ret;
++    }
 +
 +    if (s->fs_index == 1 && get_bits1(gb))
 +        ssi->sf_multiplier = 1 + get_bits1(gb);
@@ -1147,8 +1192,16 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    }
 +
 +    ssi->substream_index = get_bits(gb, 2);
-+    if (ssi->substream_index == 3)
-+        ssi->substream_index += variable_bits(gb, 2);
++    if (ssi->substream_index == 3) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (ssi->substream_index >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++
++        ssi->substream_index += ret;
++    }
 +    if (ssi->substream_index >= FF_ARRAY_ELEMS(s->substream_type))
 +        return AVERROR_INVALIDDATA;
 +    s->substream_type[ssi->substream_index] = ST_SUBSTREAM;
@@ -1163,8 +1216,19 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    int n_skip_bytes;
 +
 +    n_skip_bytes = get_bits(gb, 5);
-+    if (get_bits1(gb))
-+        n_skip_bytes += variable_bits(gb, 2) << 5;
++    if (get_bits1(gb)) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (ret > (INT_MAX>>5))
++            return AVERROR_INVALIDDATA;
++        ret <<= 5;
++        if (n_skip_bytes >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++
++        n_skip_bytes += ret;
++    }
 +
 +    skip_bits_long(gb, 8 * n_skip_bytes);
 +
@@ -1179,8 +1243,16 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    p->single_substream = get_bits1(gb);
 +    if (p->single_substream != 1) {
 +        p->presentation_config = get_bits(gb, 3);
-+        if (p->presentation_config == 7)
-+            p->presentation_config += variable_bits(gb, 2);
++        if (p->presentation_config == 7) {
++            ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (p->presentation_config >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++
++            p->presentation_config += ret;
++        }
 +        av_log(s->avctx, AV_LOG_DEBUG, "presentation config: %d\n", p->presentation_config);
 +    }
 +
@@ -1195,11 +1267,19 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    } else {
 +        p->mdcompat = get_bits(gb, 3);
 +
-+        if (get_bits1(gb))
-+            p->presentation_id = variable_bits(gb, 2);
++        if (get_bits1(gb)) {
++            ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++
++            p->presentation_id = ret;
++        }
 +
 +        frame_rate_multiply_info(s, p);
-+        emdf_info(s, &p->emdf[0]);
++        ret = emdf_info(s, &p->emdf[0]);
++        if (ret < 0)
++            return ret;
 +
 +        if (p->single_substream == 1) {
 +            ret = ac4_substream_info(s, p, &p->ssinfo[0]);
@@ -1229,7 +1309,9 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +                //FIXME
 +                break;
 +            default:
-+                presentation_config_ext_info(s);
++                ret = presentation_config_ext_info(s);
++                if (ret < 0)
++                    return ret;
 +            }
 +        }
 +
@@ -1239,13 +1321,22 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    if (p->add_emdf_substreams) {
 +        p->n_add_emdf_substreams = get_bits(gb, 2);
-+        if (p->n_add_emdf_substreams == 0)
-+            p->n_add_emdf_substreams = variable_bits(gb, 2) + 4;
++        if (p->n_add_emdf_substreams == 0) {
++            ret = variable_bits(gb, 2);
++            if (ret < 0)
++                return ret;
++            if (ret > INT_MAX-4)
++                return AVERROR_INVALIDDATA;
++            p->n_add_emdf_substreams = ret + 4;
++        }
 +        if (p->n_add_emdf_substreams > FF_ARRAY_ELEMS(p->emdf))
 +            return AVERROR_INVALIDDATA;
 +
-+        for (int i = 0; i < p->n_add_emdf_substreams; i++)
-+            emdf_info(s, &p->emdf[i]);
++        for (int i = 0; i < p->n_add_emdf_substreams; i++) {
++            ret = emdf_info(s, &p->emdf[i]);
++            if (ret < 0)
++                return ret;
++        }
 +    }
 +
 +    return 0;
@@ -1257,8 +1348,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    int size_present;
 +
 +    s->nb_substreams = get_bits(gb, 2);
-+    if (s->nb_substreams == 0)
-+        s->nb_substreams = variable_bits(gb, 2) + 4;
++    if (s->nb_substreams == 0) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (ret > INT_MAX-4)
++            return AVERROR_INVALIDDATA;
++        s->nb_substreams = ret + 4;
++    }
 +
 +    av_log(s->avctx, AV_LOG_DEBUG, "nb_substreams: %d\n", s->nb_substreams);
 +
@@ -1276,8 +1374,18 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            int more_bits = get_bits1(gb);
 +
 +            s->substream_size[i] = get_bits(gb, 10);
-+            if (more_bits)
-+                s->substream_size[i] += variable_bits(gb, 2) << 10;
++            if (more_bits) {
++                int ret = variable_bits(gb, 2);
++
++                if (ret < 0)
++                    return ret;
++                if (ret > (INT_MAX>>10))
++                    return AVERROR_INVALIDDATA;
++                ret <<= 10;
++                if (s->substream_size[i] > INT_MAX-ret)
++                    return AVERROR_INVALIDDATA;
++                s->substream_size[i] += ret;
++            }
 +            av_log(s->avctx, AV_LOG_DEBUG, "substream[%d] size: %d\n", i, s->substream_size[i]);
 +        }
 +    }
@@ -1292,8 +1400,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    psi->alternative = get_bits1(gb);
 +    psi->pres_ndot = get_bits1(gb);
 +    psi->substream_index = get_bits(gb, 2);
-+    if (psi->substream_index == 3)
-+        psi->substream_index += variable_bits(gb, 2);
++    if (psi->substream_index == 3) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (psi->substream_index >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++        psi->substream_index += ret;
++    }
 +
 +    if (psi->substream_index >= FF_ARRAY_ELEMS(s->substream_type))
 +        return AVERROR_INVALIDDATA;
@@ -1336,8 +1451,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    skip_bits1(gb);
 +    if (substreams_present) {
 +        int substream_index = get_bits(gb, 2);
-+        if (substream_index == 3)
-+            substream_index += variable_bits(gb, 2);
++        if (substream_index == 3) {
++            int ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (substream_index >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++            substream_index += ret;
++        }
 +    }
 +
 +    return 0;
@@ -1356,8 +1478,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    if (ssi->channel_mode < 0)
 +        return AVERROR_INVALIDDATA;
 +
-+    if (ssi->channel_mode == 16)
-+        ssi->channel_mode += variable_bits(gb, 2);
++    if (ssi->channel_mode == 16) {
++        int ret = variable_bits(gb, 2);
++
++        if (ret < 0)
++            return ret;
++        if (ssi->channel_mode >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++        ssi->channel_mode += ret;
++    }
 +
 +    if (ssi->channel_mode >= 5 && ssi->channel_mode <= 10) {
 +        for (int i = 0; i < s->nb_presentations; i++) {
@@ -1397,8 +1526,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    if (substreams_present) {
 +        ssi->substream_index = get_bits(gb, 2);
-+        if (ssi->substream_index == 3)
-+            ssi->substream_index += variable_bits(gb, 2);
++        if (ssi->substream_index == 3) {
++            int ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (ssi->substream_index >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++            ssi->substream_index += ret;
++        }
 +        av_log(s->avctx, AV_LOG_DEBUG, "substream index: %d\n", ssi->substream_index);
 +    }
 +
@@ -1436,7 +1572,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    }
 +}
 +
-+static void ac4_oamd_common_data(AC4DecodeContext *s)
++static int ac4_oamd_common_data(AC4DecodeContext *s)
 +{
 +    GetBitContext *gb = &s->gbc;
 +
@@ -1448,10 +1584,19 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    if (get_bits1(gb)) { //b_additional_data
 +        int add_data_bytes = get_bits(gb, 1) + 1;
-+        if (add_data_bytes == 2)
-+            add_data_bytes += variable_bits(gb, 2);
++        if (add_data_bytes == 2) {
++            int ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (add_data_bytes > INT_MAX/8-ret)
++                return AVERROR_INVALIDDATA;
++            add_data_bytes += ret;
++        }
 +        skip_bits_long(gb, add_data_bytes * 8);
 +    }
++
++    return 0;
 +}
 +
 +static int ac4_substream_info_ajoc(AC4DecodeContext *s, SubstreamInfo *ssi, int substreams_present)
@@ -1472,8 +1617,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        ac4_oamd_common_data(s);
 +
 +    ssi->n_fullband_upmix_signals = get_bits(gb, 4) + 1;
-+    if (ssi->n_fullband_upmix_signals == 16)
-+        ssi->n_fullband_upmix_signals += variable_bits(gb, 3);
++    if (ssi->n_fullband_upmix_signals == 16) {
++        int ret = variable_bits(gb, 3);
++
++        if (ret < 0)
++            return ret;
++        if (ssi->n_fullband_upmix_signals >= INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++        ssi->n_fullband_upmix_signals += ret;
++    }
 +    if (ssi->n_fullband_upmix_signals > 4096) /* arbitary value to prevent slowdowns */
 +        return AVERROR_INVALIDDATA;
 +
@@ -1491,9 +1643,16 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        ssi->audio_ndot[i] = get_bits1(gb);
 +
 +    if (substreams_present) {
-+       ssi->substream_index = get_bits(gb, 2);
-+       if (ssi->substream_index == 3)
-+           ssi->substream_index += variable_bits(gb, 2);
++        ssi->substream_index = get_bits(gb, 2);
++        if (ssi->substream_index == 3) {
++            int ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (ssi->substream_index >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++            ssi->substream_index += ret;
++        }
 +    }
 +
 +    return 0;
@@ -1560,8 +1719,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    if (substreams_present) {
 +       ssi->substream_index = get_bits(gb, 2);
-+       if (ssi->substream_index == 3)
-+           ssi->substream_index += variable_bits(gb, 2);
++       if (ssi->substream_index == 3) {
++           int ret = variable_bits(gb, 2);
++
++           if (ret < 0)
++               return ret;
++           if (ssi->substream_index >= INT_MAX-ret)
++               return AVERROR_INVALIDDATA;
++           ssi->substream_index += ret;
++       }
 +    }
 +
 +    return 0;
@@ -1584,7 +1750,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    } else {
 +        n_lf_substreams = get_bits(gb, 2) + 2;
 +        if (n_lf_substreams == 5) {
-+            n_lf_substreams += variable_bits(gb, 2);
++            ret = variable_bits(gb, 2);
++            if (ret < 0)
++                return ret;
++            if (n_lf_substreams >= INT_MAX-ret)
++               return AVERROR_INVALIDDATA;
++            n_lf_substreams += ret;
 +            if (n_lf_substreams > 16) /* arbitary limit to prevent slowdowns */
 +                 return AVERROR_INVALIDDATA;
 +        }
@@ -1603,8 +1774,11 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            ret = ac4_substream_info_chan(s, g, substreams_present, sus_ver);
 +            if (ret < 0)
 +                return ret;
-+            if (hsf_ext)
-+                ac4_hsf_ext_substream_info(s, &g->ssinfo, substreams_present);
++            if (hsf_ext) {
++                ret = ac4_hsf_ext_substream_info(s, &g->ssinfo, substreams_present);
++                if (ret < 0)
++                    return ret;
++            }
 +        }
 +    } else {
 +        if (get_bits1(gb))
@@ -1617,8 +1791,11 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            } else {
 +                ac4_substream_info_obj(s, &g->ssinfo, substreams_present);
 +            }
-+            if (hsf_ext)
-+                ac4_hsf_ext_substream_info(s, &g->ssinfo, substreams_present);
++            if (hsf_ext) {
++                ret = ac4_hsf_ext_substream_info(s, &g->ssinfo, substreams_present);
++                if (ret < 0)
++                    return ret;
++            }
 +        }
 +    }
 +
@@ -1637,8 +1814,15 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        //FIXME: g->group_index = ?
 +    } else {
 +        g->group_index = get_bits(gb, 3);
-+        if (g->group_index == 7)
-+            g->group_index += variable_bits(gb, 2);
++        if (g->group_index == 7) {
++            int ret = variable_bits(gb, 2);
++
++            if (ret < 0)
++                return ret;
++            if (g->group_index >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++            g->group_index += ret;
++        }
 +    }
 +
 +    s->total_groups = FFMAX(s->total_groups, g->group_index);
@@ -1654,8 +1838,14 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    single_substream_group = get_bits1(gb);
 +    if (single_substream_group != 1) {
 +        p->presentation_config = get_bits(gb, 3);
-+        if (p->presentation_config == 7)
-+            p->presentation_config += variable_bits(gb, 2);
++        if (p->presentation_config == 7) {
++            ret = variable_bits(gb, 2);
++            if (ret < 0)
++                return ret;
++            if (p->presentation_config >= INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++            p->presentation_config += ret;
++        }
 +    }
 +    if (s->version != 1)
 +        p->presentation_version = get_unary(gb, 0, 31);
@@ -1670,12 +1860,18 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        if (s->version != 1)
 +            p->mdcompat = get_bits(gb, 3);
 +
-+        if (get_bits1(gb))
-+            p->presentation_id = variable_bits(gb, 2);
++        if (get_bits1(gb)) {
++            ret = variable_bits(gb, 2);
++            if (ret < 0)
++                return ret;
++            p->presentation_id = ret;
++        }
 +
 +        frame_rate_multiply_info(s, p);
 +        frame_rate_fractions_info(s, p);
-+        emdf_info(s, &p->emdf[0]);
++        ret = emdf_info(s, &p->emdf[0]);
++        if (ret < 0)
++            return ret;
 +
 +        if (get_bits1(gb))
 +            p->enable_presentation = get_bits1(gb);
@@ -1722,8 +1918,14 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            case 5:
 +                /* Arbitrary number of roles and substream groups */
 +                p->n_substream_groups = get_bits(gb, 2) + 2;
-+                if (p->n_substream_groups == 5)
-+                    p->n_substream_groups += variable_bits(gb, 2);
++                if (p->n_substream_groups == 5) {
++                    ret = variable_bits(gb, 2);
++                    if (ret < 0)
++                        return ret;
++                    if (p->n_substream_groups >= INT_MAX-ret)
++                        return AVERROR_INVALIDDATA;
++                    p->n_substream_groups += ret;
++                }
 +                if (p->n_substream_groups > FF_ARRAY_ELEMS(s->ssgroup))
 +                    return AVERROR_INVALIDDATA;
 +
@@ -1732,7 +1934,9 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +                break;
 +            default:
 +                /* EMDF and other data */
-+                presentation_config_ext_info(s);
++                ret = presentation_config_ext_info(s);
++                if (ret < 0)
++                    return ret;
 +                break;
 +            }
 +        }
@@ -1744,13 +1948,22 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    if (p->add_emdf_substreams) {
 +        p->n_add_emdf_substreams = get_bits(gb, 2);
-+        if (p->n_add_emdf_substreams == 0)
-+            p->n_add_emdf_substreams = variable_bits(gb, 2) + 4;
++        if (p->n_add_emdf_substreams == 0) {
++            ret = variable_bits(gb, 2);
++            if (ret < 0)
++                return ret;
++            if (ret > INT_MAX-4)
++                return AVERROR_INVALIDDATA;
++            p->n_add_emdf_substreams = ret + 4;
++        }
 +        if (p->n_add_emdf_substreams > FF_ARRAY_ELEMS(p->emdf))
 +            return AVERROR_INVALIDDATA;
 +
-+        for (int i = 0; i < p->n_add_emdf_substreams; i++)
-+            emdf_info(s, &p->emdf[i]);
++        for (int i = 0; i < p->n_add_emdf_substreams; i++) {
++            ret = emdf_info(s, &p->emdf[i]);
++            if (ret < 0)
++                return ret;
++        }
 +    }
 +
 +    return 0;
@@ -1770,8 +1983,14 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    int ret;
 +
 +    s->version = get_bits(gb, 2);
-+    if (s->version == 3)
-+        s->version += variable_bits(gb, 2);
++    if (s->version == 3) {
++        ret = variable_bits(gb, 2);
++        if (ret < 0)
++            return ret;
++        if (s->version > INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++        s->version += ret;
++    }
 +    av_log(s->avctx, AV_LOG_DEBUG, "bitstream version: %d\n", s->version);
 +    s->sequence_counter_prev = s->sequence_counter;
 +    s->sequence_counter = get_bits(gb, 10);
@@ -1808,7 +2027,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        s->nb_presentations = 1;
 +    } else {
 +        if (get_bits1(gb)) {
-+            s->nb_presentations = 2 + variable_bits(gb, 2);
++            ret = variable_bits(gb, 2);
++            if (ret < 0)
++                return ret;
++            if (ret > INT_MAX-2)
++                return AVERROR_INVALIDDATA;
++            s->nb_presentations = 2 + ret;
 +            if (s->nb_presentations > FF_ARRAY_ELEMS(s->pinfo))
 +                return AVERROR_INVALIDDATA;
 +        } else {
@@ -1820,7 +2044,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    if (get_bits1(gb)) {
 +        s->payload_base = get_bits(gb, 5) + 1;
 +        if (s->payload_base == 0x20) {
-+            s->payload_base += variable_bits(gb, 3);
++            ret = variable_bits(gb, 3);
++            if (ret < 0)
++                return ret;
++            if (s->payload_base > INT_MAX-ret)
++                return AVERROR_INVALIDDATA;
++            s->payload_base += ret;
 +        }
 +    }
 +
@@ -1990,12 +2219,13 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            ssch->scp.transf_length[1] = get_transfer_length_from_idx(s, ssch->scp.transf_length_idx[1]);
 +        } else {
 +            ssch->scp.transf_length[0] = s->frame_len_base;
-+            ssch->scp.transf_length[1] = 0;
++            ssch->scp.transf_length[1] = s->frame_len_base;
 +        }
 +    } else {
-+        ssch->scp.long_frame = 0;
 +        ssch->scp.transf_length_idx[0] = get_bits(gb, 2);
 +        ssch->scp.transf_length[0] = get_transfer_length_from_idx(s, ssch->scp.transf_length_idx[0]);
++        ssch->scp.transf_length[1] = ssch->scp.transf_length[0];
++        ssch->scp.long_frame = ssch->scp.transf_length[0] == s->frame_len_base;
 +    }
 +
 +    return 0;
@@ -2003,7 +2233,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +static int get_msfbl_bits(int transf_length)
 +{
-+    if (transf_length <= 2048 && transf_length >= 1536)
++    if (transf_length >= 1536)
 +        return 3;
 +
 +    return 2;
@@ -2031,7 +2261,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    }
 +
 +    if (s->frame_len_base <= 512) {
-+        if (ssch->scp.transf_length_idx[0] >= FF_ARRAY_ELEMS(n_grp_bits_b))
++        if (ssch->scp.transf_length_idx[0] >= FF_ARRAY_ELEMS(n_grp_bits_c))
 +            return AVERROR_INVALIDDATA;
 +
 +        return n_grp_bits_c[ssch->scp.transf_length_idx[0]];
@@ -2042,7 +2272,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +static int get_msfb_bits(int transf_length)
 +{
-+    if (transf_length <= 2048 && transf_length >= 384)
++    if (transf_length >= 384)
 +        return 6;
 +
 +    if (transf_length <= 256 && transf_length >= 192)
@@ -2053,7 +2283,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +static int get_side_bits(int transf_length)
 +{
-+    if (transf_length <= 2048 && transf_length >= 480)
++    if (transf_length >= 480)
 +        return 5;
 +
 +    if (transf_length <= 384 && transf_length >= 240)
@@ -2355,6 +2585,8 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    group_offset = 0;
 +    win_offset = 0;
 +    win = 0;
++    memset(ssch->sect_sfb_offset, 0, sizeof(ssch->sect_sfb_offset));
++    memset(ssch->win_offset, 0, sizeof(ssch->win_offset));
 +    memset(ssch->offset2sfb, 0, sizeof(ssch->offset2sfb));
 +    memset(ssch->offset2g, 0, sizeof(ssch->offset2g));
 +
@@ -2476,6 +2708,8 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +{
 +    SubstreamChannel *ssch = &ss->ssch[ch_id];
 +    int ret = 0;
++
++    memset(&ssch->scp, 0, sizeof(ssch->scp));
 +
 +    ssch->scp.dual_maxsfb = dual_maxsfb;
 +    ssch->scp.side_limited = side_limited;
@@ -3081,9 +3315,13 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            return ret;
 +    } else {
 +        ss->spec_frontend_l = get_bits1(gb);
-+        sf_info(s, ss, 0, ss->spec_frontend_l, 0, 0);
++        ret = sf_info(s, ss, 0, ss->spec_frontend_l, 0, 0);
++        if (ret < 0)
++            return ret;
 +        ss->spec_frontend_r = get_bits1(gb);
-+        sf_info(s, ss, 1, ss->spec_frontend_r, 0, 0);
++        ret = sf_info(s, ss, 1, ss->spec_frontend_r, 0, 0);
++        if (ret < 0)
++            return ret;
 +    }
 +
 +    ret = sf_data(s, ss, 0, iframe, ss->spec_frontend_l);
@@ -3157,11 +3395,11 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        freq_res = 0;
 +        break;
 +    case 2:
-+        if ((atsg < aspx_tsg_ptr && num_aspx_timeslots > 8) ||
-+            (atsg_sig[atsg+1]-atsg_sig[atsg]) > (num_aspx_timeslots/6.0+3.25))
++        if (atsg < aspx_tsg_ptr && num_aspx_timeslots > 8) {
 +            freq_res = 1;
-+        else
-+            freq_res = 0;
++        } else {
++            freq_res = (atsg_sig[atsg+1]-atsg_sig[atsg]) > (num_aspx_timeslots/6.0+3.25);
++        }
 +        break;
 +    case 3:
 +        freq_res = 1;
@@ -3213,8 +3451,9 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    if (ssch->num_atsg_sig_prev == 0)
 +        ssch->num_atsg_sig_prev = ssch->num_atsg_sig;
 +
-+    if (ssch->previous_stop_pos == 0)
++    if (iframe)
 +        ssch->previous_stop_pos = s->num_aspx_timeslots;
++    av_log(s->avctx, AV_LOG_DEBUG, "previous_stop_pos: %d\n", ssch->previous_stop_pos);
 +
 +    if (ssch->aspx_int_class == FIXFIX) {
 +        get_tab_border(ssch->atsg_sig, s->num_aspx_timeslots, num_atsg_sig);
@@ -3260,7 +3499,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +                                                                  ssch->aspx_int_class,
 +                                                                  num_atsg_sig)];
 +        for (int atsg = 0; atsg < num_atsg_sig; atsg++)
-+            ssch->atsg_freqres[atsg] = freq_res(ssch->atsg_sig, atsg, ssch->aspx_tsg_ptr,
++            ssch->atsg_freqres[atsg] = freq_res(ssch->atsg_sig, atsg, FFMAX(0, ssch->aspx_tsg_ptr),
 +                                                s->num_aspx_timeslots, ss->aspx_freq_res_mode,
 +                                                ssch->aspx_freq_res);
 +    }
@@ -3269,13 +3508,18 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    for (int atsg = 0; atsg < num_atsg_sig; atsg++) {
 +        av_log(s->avctx, AV_LOG_DEBUG, "atsg_sig[%d]: %d\n", atsg, ssch->atsg_sig[atsg]);
++        av_log(s->avctx, AV_LOG_DEBUG, "atsg_freqres[%d]: %d\n", atsg, ssch->atsg_freqres[atsg]);
 +
-+        if (ssch->atsg_freqres[atsg]) {
-+            ssch->num_sbg_sig[atsg] = ssch->num_sbg_sig_highres;
-+            memcpy(ssch->sbg_sig[atsg], ssch->sbg_sig_highres, sizeof(ssch->sbg_sig_highres));
-+        } else {
-+            ssch->num_sbg_sig[atsg] = ssch->num_sbg_sig_lowres;
-+            memcpy(ssch->sbg_sig[atsg], ssch->sbg_sig_lowres, sizeof(ssch->sbg_sig_lowres));
++        if (ssch->atsg_freqres[atsg])
++            ssch->num_sbg_sig[1] = ssch->num_sbg_sig_highres;
++        else
++            ssch->num_sbg_sig[0] = ssch->num_sbg_sig_lowres;
++
++        for (int sbg = 0; sbg < ssch->num_sbg_sig[ssch->atsg_freqres[atsg]]; sbg++) {
++            if (ssch->atsg_freqres[atsg])
++                ssch->sbg_sig[1][sbg] = ssch->sbg_sig_highres[sbg];
++            else
++                ssch->sbg_sig[0][sbg] = ssch->sbg_sig_lowres[sbg];
 +        }
 +    }
 +    ssch->atsg_sig[num_atsg_sig] = FFMIN(s->num_aspx_timeslots, ssch->atsg_sig[num_atsg_sig]);
@@ -3287,27 +3531,34 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +static int aspx_framing(AC4DecodeContext *s, Substream *ss, SubstreamChannel *ssch, const int iframe)
 +{
 +    GetBitContext *gb = &s->gbc;
++    int num_env, aspx_int_class;
 +
 +    ssch->aspx_num_rel_left = 0;
 +    ssch->aspx_num_rel_right = 0;
 +
 +    memset(ssch->aspx_freq_res, 0, sizeof(ssch->aspx_freq_res));
 +
-+    ssch->aspx_int_class = get_vlc2(gb, aspx_int_class_vlc.table,
-+                                    aspx_int_class_vlc.bits, 3);
-+    if (ssch->aspx_int_class < 0)
++    aspx_int_class = get_vlc2(gb, aspx_int_class_vlc.table,
++                              aspx_int_class_vlc.bits, 3);
++    av_log(s->avctx, AV_LOG_DEBUG, "aspx_int_class: %d\n", aspx_int_class);
++    if (aspx_int_class < 0)
 +        return AVERROR_INVALIDDATA;
++    ssch->aspx_int_class = aspx_int_class;
 +
 +    switch (ssch->aspx_int_class) {
 +    case FIXFIX:
-+        ssch->aspx_num_env = 1 << get_bits(gb, 1 + ss->aspx_num_env_bits_fixfix);
-+        if (ssch->aspx_num_env > 4) {
-+            av_log(s->avctx, AV_LOG_ERROR, "invalid aspx num env in FIXFIX: %d\n", ssch->aspx_num_env);
++        num_env = 1 << get_bits(gb, 1 + ss->aspx_num_env_bits_fixfix);
++        if (num_env > 4) {
++            av_log(s->avctx, AV_LOG_ERROR, "invalid aspx num env in FIXFIX: %d\n", num_env);
 +            return AVERROR_INVALIDDATA;
 +        }
++        ssch->aspx_num_env = num_env;
 +
-+        if (ss->aspx_freq_res_mode == 0)
++        if (ss->aspx_freq_res_mode == 0) {
 +            ssch->aspx_freq_res[0] = get_bits1(gb);
++            for (int env = 1; env < ssch->aspx_num_env; env++)
++                ssch->aspx_freq_res[env] = ssch->aspx_freq_res[0];
++        }
 +        break;
 +    case FIXVAR:
 +        ssch->aspx_var_bord_right = get_bits(gb, 2);
@@ -3316,8 +3567,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            ssch->aspx_rel_bord_right[i] = 2 * get_bits(gb, 1 + (s->num_aspx_timeslots > 8)) + 2;
 +        break;
 +    case VARVAR:
-+        if (iframe)
-+            ssch->aspx_var_bord_left = get_bits(gb, 2);
++        ssch->aspx_var_bord_left = iframe ? get_bits(gb, 2) : 0;
 +        ssch->aspx_num_rel_left = get_bits(gb, 1 + (s->num_aspx_timeslots > 8));
 +        for (int i = 0; i < ssch->aspx_num_rel_left; i++)
 +            ssch->aspx_rel_bord_left[i] = 2 * get_bits(gb, 1 + (s->num_aspx_timeslots > 8)) + 2;
@@ -3327,8 +3577,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            ssch->aspx_rel_bord_right[i] = 2 * get_bits(gb, 1 + (s->num_aspx_timeslots > 8)) + 2;
 +        break;
 +    case VARFIX:
-+        if (iframe)
-+            ssch->aspx_var_bord_left = get_bits(gb, 2);
++        ssch->aspx_var_bord_left = iframe ? get_bits(gb, 2) : 0;
 +        ssch->aspx_num_rel_left = get_bits(gb, 1 + (s->num_aspx_timeslots > 8));
 +        for (int i = 0; i < ssch->aspx_num_rel_left; i++)
 +            ssch->aspx_rel_bord_left[i] = 2 * get_bits(gb, 1 + (s->num_aspx_timeslots > 8)) + 2;
@@ -3338,11 +3587,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    if (ssch->aspx_int_class != FIXFIX) {
 +        int ptr_bits;
 +
-+        ssch->aspx_num_env = ssch->aspx_num_rel_left + ssch->aspx_num_rel_right + 1;
-+        if (ssch->aspx_num_env > 5) {
-+            av_log(s->avctx, AV_LOG_ERROR, "invalid aspx num env: %d (class %d)\n", ssch->aspx_num_env, ssch->aspx_int_class);
++        num_env = ssch->aspx_num_rel_left + ssch->aspx_num_rel_right + 1;
++        if (num_env > MAX_ASPX_SIGNAL) {
++            av_log(s->avctx, AV_LOG_ERROR, "invalid aspx num env: %d (class %d)\n", num_env, ssch->aspx_int_class);
 +            return AVERROR_INVALIDDATA;
 +        }
++        ssch->aspx_num_env = num_env;
 +
 +        ptr_bits = ceilf(logf(ssch->aspx_num_env + 2) / logf(2));
 +        av_assert2(ptr_bits > 0);
@@ -3389,6 +3639,8 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    memcpy(ssch1->aspx_tna_mode_prev, ssch1->aspx_tna_mode, sizeof(ssch1->aspx_tna_mode));
 +    memset(ssch0->aspx_tna_mode, 0, sizeof(ssch0->aspx_tna_mode));
 +    memset(ssch1->aspx_tna_mode, 0, sizeof(ssch1->aspx_tna_mode));
++    memset(ssch0->aspx_add_harmonic, 0, sizeof(ssch0->aspx_add_harmonic));
++    memset(ssch1->aspx_add_harmonic, 0, sizeof(ssch1->aspx_add_harmonic));
 +    memset(ssch0->aspx_fic_used_in_sfb, 0, sizeof(ssch0->aspx_fic_used_in_sfb));
 +    memset(ssch1->aspx_fic_used_in_sfb, 0, sizeof(ssch1->aspx_fic_used_in_sfb));
 +    memset(ssch0->aspx_tic_used_in_slot, 0, sizeof(ssch0->aspx_tic_used_in_slot));
@@ -3571,8 +3823,9 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +static int aspx_elements(AC4DecodeContext *s, Substream *ss, SubstreamChannel *ssch,
 +                         const int iframe)
 +{
-+    int sb, j, sbg = 0, goal_sb, msb, usb;
++    int sb, i, j, sbg = 0, goal_sb, msb, usb;
 +    int source_band_low, prev_idx;
++    int num_sbg_noise;
 +
 +    ssch->master_reset = 0;
 +    if (iframe) {
@@ -3631,11 +3884,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    ssch->num_sbg_sig[0] = ssch->num_sbg_sig_lowres;
 +    ssch->num_sbg_sig[1] = ssch->num_sbg_sig_highres;
 +
-+    ssch->num_sbg_noise = FFMAX(1, floorf(ss->aspx_noise_sbg * log2f(ssch->sbz / (float)ssch->sbx) + 0.5f));
-+    if (ssch->num_sbg_noise > 5) {
-+        av_log(s->avctx, AV_LOG_ERROR, "invalid num sbg noise: %d\n", ssch->num_sbg_noise);
++    num_sbg_noise = FFMAX(1, floorf(ss->aspx_noise_sbg * log2f(ssch->sbz / (float)ssch->sbx) + 0.5f));
++    if (num_sbg_noise > MAX_SBG_NOISE) {
++        av_log(s->avctx, AV_LOG_ERROR, "invalid num sbg noise: %d\n", num_sbg_noise);
 +        return AVERROR_INVALIDDATA;
 +    }
++    ssch->num_sbg_noise = num_sbg_noise;
 +
 +    prev_idx = 0;
 +    ssch->sbg_noise[0] = ssch->sbg_sig_lowres[0];
@@ -3666,6 +3920,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        sbg = ssch->num_sbg_master;
 +    }
 +
++    i = 0;
 +    do {
 +        int odd;
 +
@@ -3691,12 +3946,12 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +        if (ssch->sbg_master[sbg] - sb < 3)
 +            sbg = ssch->num_sbg_master;
-+    } while (sb != (ssch->sbx + ssch->num_sb_aspx) && j > 0);
++    } while (sb != (ssch->sbx + ssch->num_sb_aspx) && j > 0 && i++ < 32);
 +
 +    if ((ssch->num_sbg_patches > 1) && (ssch->sbg_patch_num_sb[ssch->num_sbg_patches - 1] < 3))
 +        ssch->num_sbg_patches--;
 +
-+    if (ssch->num_sbg_patches > 5)
++    if (ssch->num_sbg_patches > MAX_SBG_PATCHES)
 +        return AVERROR_INVALIDDATA;
 +
 +    ssch->sbg_patches[0] = ssch->sbx;
@@ -3713,7 +3968,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +
 +    /* Sort patch borders + low res sbg into temporary limiter table */
 +    ssch->num_sbg_lim = ssch->num_sbg_sig_lowres + ssch->num_sbg_patches - 1;
-+    AV_QSORT(ssch->sbg_lim, ssch->num_sbg_lim, int, cmpints);
++    AV_QSORT(ssch->sbg_lim, ssch->num_sbg_lim+1, int, cmpints);
 +    sbg = 1;
 +
 +    while (sbg <= ssch->num_sbg_lim) {
@@ -3783,6 +4038,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        ssch0->aspx_qmode_env = ssch1->aspx_qmode_env = 0;
 +
 +    ssch0->aspx_balance = ssch1->aspx_balance = get_bits1(gb);
++    av_log(s->avctx, AV_LOG_DEBUG, "aspx_balance: %d\n", ssch0->aspx_balance);
 +
 +    if (ssch0->aspx_balance == 0) {
 +        ret = aspx_framing(s, ss, ssch1, iframe);
@@ -3798,6 +4054,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        ssch1->aspx_num_noise = ssch0->aspx_num_noise;
 +        ssch1->num_atsg_sig = ssch0->num_atsg_sig;
 +        ssch1->num_atsg_noise = ssch0->num_atsg_noise;
++        ssch1->previous_stop_pos = ssch0->previous_stop_pos;
 +        memcpy(ssch1->sbg_sig, ssch0->sbg_sig, sizeof(ssch0->sbg_sig));
 +        memcpy(ssch1->atsg_sig, ssch0->atsg_sig, sizeof(ssch0->atsg_sig));
 +        memcpy(ssch1->num_sbg_sig, ssch0->num_sbg_sig, sizeof(ssch0->num_sbg_sig));
@@ -4276,7 +4533,8 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    ssch->scp.long_frame = 1;
 +    ssch->scp.max_sfb[0] = get_bits(gb, n_msfbl_bits);
 +    ssch->scp.num_window_groups = 1;
-+    ssch->scp.transf_length_idx[0] = 4;
++    ssch->scp.transf_length_idx[0] = 3;
++    ssch->scp.transf_length[0] = ssch->scp.transf_length[1] = s->frame_len_base;
 +
 +    return asf_psy_elements(s, ss, ssch, n_grp_bits);
 +}
@@ -4988,8 +5246,17 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +    int audio_size, offset, consumed, ret;
 +
 +    audio_size = get_bits(gb, 15);
-+    if (get_bits1(gb))
-+        audio_size += variable_bits(gb, 7) << 15;
++    if (get_bits1(gb)) {
++        ret = variable_bits(gb, 7);
++        if (ret < 0)
++            return ret;
++        if (ret > (INT_MAX>>15))
++            return AVERROR_INVALIDDATA;
++        ret <<= 15;
++        if (audio_size > INT_MAX-ret)
++            return AVERROR_INVALIDDATA;
++        audio_size += ret;
++    }
 +    if (audio_size > 131072 ||
 +        (substream_size > 0 && audio_size > substream_size)) {
 +        av_log(s->avctx, AV_LOG_ERROR, "invalid audio_size: %d\n", audio_size);
@@ -5701,7 +5968,7 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        }
 +
 +        /* Loop over scale factor subband groups */
-+        for (int sbg = 0; sbg < ssch->num_sbg_sig[atsg]; sbg++) {
++        for (int sbg = 0; sbg < ssch->num_sbg_sig[ssch->atsg_freqres[atsg]]; sbg++) {
 +            int sbg_prev, v;
 +
 +            if (ssch->atsg_freqres[atsg] == freqres_prev) {
@@ -6130,7 +6397,6 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +static void estimate_spectral_envelopes(AC4DecodeContext *s, Substream *ss, int ch_id)
 +{
 +    SubstreamChannel *ssch = &ss->ssch[ch_id];
-+    const int ts_offset_hfadj = 4;
 +
 +    for (int atsg = 0; atsg < ssch->num_atsg_sig; atsg++) {
 +        /* Loop over QMF subbands in A-SPX range */
@@ -6143,8 +6409,8 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +            if (sb == ssch->sbg_sig[ssch->atsg_freqres[atsg]][sbg+1])
 +                sbg++;
 +
-+            tsa = ssch->atsg_sig[atsg]*s->num_ts_in_ats + ts_offset_hfadj;
-+            tsz = ssch->atsg_sig[atsg+1]*s->num_ts_in_ats + ts_offset_hfadj;
++            tsa = ssch->atsg_sig[atsg]*s->num_ts_in_ats;
++            tsz = ssch->atsg_sig[atsg+1]*s->num_ts_in_ats;
 +            for (int ts = tsa; ts < tsz; ts++) {
 +                if (ss->aspx_interpolation == 0) {
 +                    for (int j = ssch->sbg_sig[ssch->atsg_freqres[atsg]][sbg]; j < ssch->sbg_sig[ssch->atsg_freqres[atsg]][sbg+1]; j++) {
@@ -6488,7 +6754,6 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +{
 +    SubstreamChannel *ssch = &ss->ssch[ch_id];
 +    const int sbx = ssch->sbx;
-+    const int ts_offset_hfadj = 4;
 +
 +    memcpy(ssch->Y_prev, ssch->Y, sizeof(ssch->Y));
 +    memset(ssch->Y, 0, sizeof(ssch->Y));
@@ -6512,14 +6777,13 @@ Index: FFmpeg/libavcodec/ac4dec.c
 +        if (ts == ssch->atsg_sig[atsg+1] * s->num_ts_in_ats)
 +            atsg++;
 +        av_assert2(ts < FF_ARRAY_ELEMS(ssch->Y[0]));
-+        av_assert2(ts + ts_offset_hfadj < FF_ARRAY_ELEMS(ssch->Q_high[0]));
 +        /* Loop over QMF subbands */
 +        for (int sb = 0; sb < ssch->num_sb_aspx; sb++) {
 +            ssch->Y[1][ts][sb] = ssch->Y[0][ts][sb] = ssch->sig_gain_sb_adj[atsg][sb];
 +            fcomplex_mul(&ssch->Y[0][ts][sb], &ssch->Y[1][ts][sb],
 +                         ssch->Y[0][ts][sb], ssch->Y[1][ts][sb],
-+                         ssch->Q_high[0][ts + ts_offset_hfadj][sb + sbx],
-+                         ssch->Q_high[1][ts + ts_offset_hfadj][sb + sbx]);
++                         ssch->Q_high[0][ts][sb + sbx],
++                         ssch->Q_high[1][ts][sb + sbx]);
 +        }
 +    }
 +
@@ -7403,8 +7667,8 @@ Index: FFmpeg/libavcodec/ac4dec_data.h
 +    7, 3, 1, 0,
 +};
 +
-+static const uint8_t n_grp_bits_c[4] = {
-+    3, 1, 0, 0,
++static const uint8_t n_grp_bits_c[3] = {
++    3, 1, 0,
 +};
 +
 +static const uint8_t channel_mode_bits[] = {
