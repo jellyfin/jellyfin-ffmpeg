@@ -4494,7 +4494,7 @@ Index: FFmpeg/libavfilter/rkrga_common.c
 ===================================================================
 --- /dev/null
 +++ FFmpeg/libavfilter/rkrga_common.c
-@@ -0,0 +1,1453 @@
+@@ -0,0 +1,1456 @@
 +/*
 + * Copyright (c) 2023 NyanMisaka
 + *
@@ -5817,6 +5817,19 @@ Index: FFmpeg/libavfilter/rkrga_common.c
 +    return 0;
 +}
 +
++static int output_frame(RKRGAContext *r,
++                        AVFilterLink *outlink, RGAFrame *out_frame)
++{
++    int ret = r->filter_frame(outlink, out_frame->frame);
++    if (ret >= 0)
++        r->got_frame = 1;
++
++    out_frame->queued--;
++    out_frame->frame = NULL;
++
++    return ret;
++}
++
 +int ff_rkrga_filter_frame(RKRGAContext *r,
 +                          AVFilterLink *inlink_src, AVFrame *picref_src,
 +                          AVFilterLink *inlink_pat, AVFrame *picref_pat)
@@ -5839,14 +5852,9 @@ Index: FFmpeg/libavfilter/rkrga_common.c
 +
 +        set_rga_async_frame_lock_status(&aframe, 0);
 +
-+        filter_ret = r->filter_frame(outlink, aframe.dst->frame);
-+        if (filter_ret < 0) {
-+            av_frame_free(&aframe.dst->frame);
++        filter_ret = output_frame(r, outlink, aframe.dst);
++        if (filter_ret < 0)
 +            return filter_ret;
-+        }
-+        aframe.dst->queued--;
-+        r->got_frame = 1;
-+        aframe.dst->frame = NULL;
 +    }
 +
 +    if (!picref_src)
@@ -5936,14 +5944,9 @@ Index: FFmpeg/libavfilter/rkrga_common.c
 +        }
 +        set_rga_async_frame_lock_status(&aframe, 0);
 +
-+        filter_ret = r->filter_frame(outlink, aframe.dst->frame);
-+        if (filter_ret < 0) {
-+            av_frame_free(&aframe.dst->frame);
++        filter_ret = output_frame(r, outlink, aframe.dst);
++        if (filter_ret < 0)
 +            return filter_ret;
-+        }
-+        aframe.dst->queued--;
-+        r->got_frame = 1;
-+        aframe.dst->frame = NULL;
 +    }
 +
 +    return 0;
