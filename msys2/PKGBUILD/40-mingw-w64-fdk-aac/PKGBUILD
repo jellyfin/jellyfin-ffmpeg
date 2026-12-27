@@ -15,7 +15,7 @@ msys2_references=(
 license=('custom')
 makedepends=("${MINGW_PACKAGE_PREFIX}-autotools" "${MINGW_PACKAGE_PREFIX}-cc")
 _commit="9896ddc0d08bb3f764f01d5e372bec1c068ad8f5"
-source=("${_realname}"::"git+https://gitlab.freedesktop.org/wtaymans/${_realname}.git#commit=${_commit}")
+source=("${_realname}"::"git+https://gitlab.freedesktop.org/nyanmisaka/${_realname}.git#commit=${_commit}")
 sha256sums=('SKIP')
 
 export MINGW_TOOLCHAIN_PREFIX="${MINGW_PREFIX}"
