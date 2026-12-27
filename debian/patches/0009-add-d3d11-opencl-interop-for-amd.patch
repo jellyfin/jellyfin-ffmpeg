@@ -120,15 +120,6 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
          if (fail) {
              av_log(hwdev, AV_LOG_WARNING, "D3D11 to OpenCL mapping "
                     "not usable.\n");
-@@ -1263,7 +1302,7 @@ static int opencl_device_derive(AVHWDevi
-                 CL_CONTEXT_VA_API_DISPLAY_INTEL,
-                 (intptr_t)src_hwctx->display,
-                 CL_CONTEXT_INTEROP_USER_SYNC,
--                CL_FALSE,
-+                CL_TRUE,
-                 0,
-             };
-             OpenCLDeviceSelector selector = {
 @@ -1302,11 +1341,13 @@ static int opencl_device_derive(AVHWDevi
                                                      device_handle,
                                                      &device, FALSE);
@@ -497,7 +488,7 @@ Index: FFmpeg/libavutil/hwcontext_opencl.c
      return err;
  }
  
-@@ -3012,12 +3158,6 @@ static int opencl_frames_derive_to(AVHWF
+@@ -3018,12 +3164,6 @@ static int opencl_frames_derive_to(AVHWF
      case AV_HWDEVICE_TYPE_D3D11VA:
          if (!priv->d3d11_mapping_usable)
              return AVERROR(ENOSYS);
