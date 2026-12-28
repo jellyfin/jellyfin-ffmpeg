@@ -1,0 +1,1499 @@
+Index: FFmpeg/fftools/ffmpeg_dec.c
+===================================================================
+--- FFmpeg.orig/fftools/ffmpeg_dec.c
++++ FFmpeg/fftools/ffmpeg_dec.c
+@@ -1716,6 +1716,11 @@ int dec_create(const OptionsContext *o,
+     decoders[nb_decoders - 1] = (Decoder *)dp;
+ 
+     of_index = strtol(arg, &p, 0);
++    if (p == arg || *p != ':') {
++        av_log(dp, AV_LOG_ERROR, "Invalid loopback decoder specification '%s', "
++               "expected <output file>:<output stream>\n", arg);
++        return AVERROR(EINVAL);
++    }
+     if (of_index < 0 || of_index >= nb_output_files) {
+         av_log(dp, AV_LOG_ERROR, "Invalid output file index '%d' in %s\n", of_index, arg);
+         return AVERROR(EINVAL);
+Index: FFmpeg/libavcodec/alac.c
+===================================================================
+--- FFmpeg.orig/libavcodec/alac.c
++++ FFmpeg/libavcodec/alac.c
+@@ -578,6 +578,10 @@ static av_cold int alac_decode_init(AVCo
+     }
+     avctx->bits_per_raw_sample = alac->sample_size;
+     avctx->sample_rate         = alac->sample_rate;
++    if (alac->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate %d\n", alac->sample_rate);
++        return AVERROR_INVALIDDATA;
++    }
+ 
+     if (alac->channels < 1) {
+         av_log(avctx, AV_LOG_WARNING, "Invalid channel count\n");
+Index: FFmpeg/libavcodec/alsdec.c
+===================================================================
+--- FFmpeg.orig/libavcodec/alsdec.c
++++ FFmpeg/libavcodec/alsdec.c
+@@ -1628,7 +1628,9 @@ static int read_diff_float_data(ALSDecCo
+ 
+                 sign = pcm_sf.sign;
+                 e = pcm_sf.exp;
+-                mantissa = (pcm_sf.mant | 0x800000) + raw_mantissa[c][i];
++                mantissa = pcm_sf.mant | 0x800000;
++                if (highest_byte)
++                    mantissa += raw_mantissa[c][i];
+ 
+                 while(mantissa >= 0x1000000) {
+                     e++;
+@@ -1640,7 +1642,7 @@ static int read_diff_float_data(ALSDecCo
+ 
+                 tmp_32 = (sign << 31) | ((e + EXP_BIAS) << 23) | (mantissa);
+                 ctx->raw_samples[c][i] = tmp_32;
+-            } else {
++            } else if (partA_flag) {
+                 ctx->raw_samples[c][i] = raw_mantissa[c][i];
+             }
+         }
+Index: FFmpeg/libavcodec/bmvaudio.c
+===================================================================
+--- FFmpeg.orig/libavcodec/bmvaudio.c
++++ FFmpeg/libavcodec/bmvaudio.c
+@@ -35,6 +35,8 @@ static av_cold int bmv_aud_decode_init(A
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_S16;
++    if (!avctx->sample_rate)
++        avctx->sample_rate = 22050;
+ 
+     return 0;
+ }
+Index: FFmpeg/libavcodec/cbs_av1.h
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_av1.h
++++ FFmpeg/libavcodec/cbs_av1.h
+@@ -224,10 +224,10 @@ typedef struct AV1RawFrameHeader {
+     uint8_t uniform_tile_spacing_flag;
+     uint8_t tile_cols_log2;
+     uint8_t tile_rows_log2;
+-    uint8_t tile_start_col_sb[AV1_MAX_TILE_COLS];
+-    uint8_t tile_start_row_sb[AV1_MAX_TILE_COLS];
++    uint16_t tile_start_col_sb[AV1_MAX_TILE_COLS];
++    uint16_t tile_start_row_sb[AV1_MAX_TILE_COLS];
+     uint8_t width_in_sbs_minus_1[AV1_MAX_TILE_COLS];
+-    uint8_t height_in_sbs_minus_1[AV1_MAX_TILE_ROWS];
++    uint16_t height_in_sbs_minus_1[AV1_MAX_TILE_ROWS];
+     uint16_t context_update_tile_id;
+     uint8_t tile_size_bytes_minus1;
+ 
+Index: FFmpeg/libavcodec/cbs_h264.c
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_h264.c
++++ FFmpeg/libavcodec/cbs_h264.c
+@@ -259,6 +259,7 @@ static int cbs_h264_split_fragment(Coded
+     int err;
+ 
+     av_assert0(frag->data && frag->nb_units == 0);
++    h2645->nb_sei_messages = 0;
+     if (frag->data_size == 0)
+         return 0;
+ 
+Index: FFmpeg/libavcodec/cbs_h2645.h
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_h2645.h
++++ FFmpeg/libavcodec/cbs_h2645.h
+@@ -31,6 +31,8 @@ typedef struct CodedBitstreamH2645Contex
+     int nal_length_size;
+     // Packet reader.
+     H2645Packet read_packet;
++    // Number of SEI messages read from the current fragment.
++    int nb_sei_messages;
+ } CodedBitstreamH2645Context;
+ 
+ struct GetBitContext;
+Index: FFmpeg/libavcodec/cbs_h265.c
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_h265.c
++++ FFmpeg/libavcodec/cbs_h265.c
+@@ -269,6 +269,7 @@ static int cbs_h265_split_fragment(Coded
+     int err;
+ 
+     av_assert0(frag->data && frag->nb_units == 0);
++    h2645->nb_sei_messages = 0;
+     if (frag->data_size == 0)
+         return 0;
+ 
+Index: FFmpeg/libavcodec/cbs_h266.c
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_h266.c
++++ FFmpeg/libavcodec/cbs_h266.c
+@@ -260,6 +260,7 @@ static int cbs_h266_split_fragment(Coded
+     int err;
+ 
+     av_assert0(frag->data && frag->nb_units == 0);
++    h2645->nb_sei_messages = 0;
+     if (frag->data_size == 0)
+         return 0;
+ 
+@@ -731,6 +732,7 @@ static av_cold void cbs_h266_flush(Coded
+     for (int i = 0; i < FF_ARRAY_ELEMS(h266->pps); i++)
+         av_refstruct_unref(&h266->pps[i]);
+     av_refstruct_unref(&h266->ph_ref);
++    h266->ph = NULL;
+ }
+ 
+ static av_cold void cbs_h266_close(CodedBitstreamContext *ctx)
+Index: FFmpeg/libavcodec/cbs_h266.h
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_h266.h
++++ FFmpeg/libavcodec/cbs_h266.h
+@@ -510,10 +510,10 @@ typedef struct H266RawPPS {
+     uint16_t pps_conf_win_bottom_offset;
+ 
+     uint8_t  pps_scaling_window_explicit_signalling_flag;
+-    int16_t  pps_scaling_win_left_offset;
+-    int16_t  pps_scaling_win_right_offset;
+-    int16_t  pps_scaling_win_top_offset;
+-    int16_t  pps_scaling_win_bottom_offset;
++    int32_t  pps_scaling_win_left_offset;
++    int32_t  pps_scaling_win_right_offset;
++    int32_t  pps_scaling_win_top_offset;
++    int32_t  pps_scaling_win_bottom_offset;
+ 
+     uint8_t  pps_output_flag_present_flag;
+     uint8_t  pps_no_pic_partition_flag;
+Index: FFmpeg/libavcodec/cbs_h266_syntax_template.c
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_h266_syntax_template.c
++++ FFmpeg/libavcodec/cbs_h266_syntax_template.c
+@@ -1828,6 +1828,15 @@ static int FUNC(pps) (CodedBitstreamCont
+         se(pps_scaling_win_bottom_offset,
+            -current->pps_pic_height_in_luma_samples * 15 / sub_height_c,
+            current->pps_pic_height_in_luma_samples / sub_height_c);
++        if (sub_width_c *
++            (current->pps_scaling_win_left_offset +
++             current->pps_scaling_win_right_offset) >=
++            current->pps_pic_width_in_luma_samples ||
++            sub_height_c *
++            (current->pps_scaling_win_top_offset +
++             current->pps_scaling_win_bottom_offset) >=
++            current->pps_pic_height_in_luma_samples)
++            return AVERROR_INVALIDDATA;
+     } else {
+         infer(pps_scaling_win_left_offset, current->pps_conf_win_left_offset);
+         infer(pps_scaling_win_right_offset, current->pps_conf_win_right_offset);
+@@ -2310,6 +2319,12 @@ static int FUNC(pps) (CodedBitstreamCont
+         CHECK(FUNC(extension_data) (ctx, rw, &current->extension_data));
+ 
+     CHECK(FUNC(rbsp_trailing_bits) (ctx, rw));
++
++    if (h266->ph &&
++        h266->ph->ph_pic_parameter_set_id == current->pps_pic_parameter_set_id) {
++        av_refstruct_unref(&h266->ph_ref);
++        h266->ph = NULL;
++    }
+     return 0;
+ }
+ 
+Index: FFmpeg/libavcodec/cbs_sei.c
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_sei.c
++++ FFmpeg/libavcodec/cbs_sei.c
+@@ -25,6 +25,8 @@
+ #include "cbs_sei.h"
+ #include "libavutil/refstruct.h"
+ 
++#define MAX_FRAGMENT_SEI_MESSAGES 1024
++
+ #define HEADER(name) do { \
+         ff_cbs_trace_header(ctx, name); \
+     } while (0)
+Index: FFmpeg/libavcodec/cbs_sei_syntax_template.c
+===================================================================
+--- FFmpeg.orig/libavcodec/cbs_sei_syntax_template.c
++++ FFmpeg/libavcodec/cbs_sei_syntax_template.c
+@@ -429,6 +429,8 @@ int FUNC(message_list)(CodedBitstreamCon
+     int err, k;
+ 
+ #ifdef READ
++    CodedBitstreamH2645Context *h2645 = ctx->priv_data;
++
+     for (k = 0;; k++) {
+         uint32_t payload_type = 0;
+         uint32_t payload_size = 0;
+@@ -461,6 +463,12 @@ int FUNC(message_list)(CodedBitstreamCon
+                             get_bits_count(rw) + 8 * payload_size));
+         skip_bits_long(&payload_gbc, get_bits_count(rw));
+ 
++        if (h2645->nb_sei_messages++ >= MAX_FRAGMENT_SEI_MESSAGES) {
++            av_log(ctx->log_ctx, AV_LOG_ERROR,
++                   "Too many SEI messages in a fragment.\n");
++            return AVERROR_PATCHWELCOME;
++        }
++
+         CHECK(ff_cbs_sei_list_add(current));
+         message = &current->messages[k];
+ 
+Index: FFmpeg/libavcodec/hevc/mvs.c
+===================================================================
+--- FFmpeg.orig/libavcodec/hevc/mvs.c
++++ FFmpeg/libavcodec/hevc/mvs.c
+@@ -224,7 +224,7 @@ static int temporal_luma_motion_vector(c
+     const MvField *tab_mvf;
+     MvField temp_col;
+     int x, y, x_pu, y_pu;
+-    int min_pu_width = sps->min_pu_width;
++    int min_pu_width, log2_min_pu_size;
+     int availableFlagLXCol = 0;
+     int colPic;
+ 
+@@ -237,6 +237,8 @@ static int temporal_luma_motion_vector(c
+ 
+     tab_mvf = ref->tab_mvf;
+     colPic  = ref->poc;
++    min_pu_width     = ref->pps->sps->min_pu_width;
++    log2_min_pu_size = ref->pps->sps->log2_min_pu_size;
+ 
+     //bottom right collocated motion vector
+     x = x0 + nPbW;
+@@ -250,8 +252,8 @@ static int temporal_luma_motion_vector(c
+         y                 &= ~15;
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_await(&ref->tf, y);
+-        x_pu               = x >> sps->log2_min_pu_size;
+-        y_pu               = y >> sps->log2_min_pu_size;
++        x_pu               = x >> log2_min_pu_size;
++        y_pu               = y >> log2_min_pu_size;
+         temp_col           = TAB_MVF(x_pu, y_pu);
+         availableFlagLXCol = DERIVE_TEMPORAL_COLOCATED_MVS;
+     }
+@@ -264,8 +266,8 @@ static int temporal_luma_motion_vector(c
+         y                 &= ~15;
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_await(&ref->tf, y);
+-        x_pu               = x >> sps->log2_min_pu_size;
+-        y_pu               = y >> sps->log2_min_pu_size;
++        x_pu               = x >> log2_min_pu_size;
++        y_pu               = y >> log2_min_pu_size;
+         temp_col           = TAB_MVF(x_pu, y_pu);
+         availableFlagLXCol = DERIVE_TEMPORAL_COLOCATED_MVS;
+     }
+Index: FFmpeg/libavcodec/hevc/ps.c
+===================================================================
+--- FFmpeg.orig/libavcodec/hevc/ps.c
++++ FFmpeg/libavcodec/hevc/ps.c
+@@ -578,7 +578,7 @@ static int decode_vps_ext(GetBitContext
+ 
+     if (get_bits1(gb)) { /* vps_nuh_layer_id_present_flag */
+         int layer_id_in_nuh = get_bits(gb, 6);
+-        if (layer_id_in_nuh >= FF_ARRAY_ELEMS(vps->layer_idx)) {
++        if (!layer_id_in_nuh || layer_id_in_nuh >= FF_ARRAY_ELEMS(vps->layer_idx)) {
+             av_log(avctx, AV_LOG_ERROR, "Invalid layer_id_in_nuh[1]: %d\n",
+                    layer_id_in_nuh);
+             return AVERROR_INVALIDDATA;
+Index: FFmpeg/libavcodec/imc.c
+===================================================================
+--- FFmpeg.orig/libavcodec/imc.c
++++ FFmpeg/libavcodec/imc.c
+@@ -192,6 +192,11 @@ static av_cold int imc_decode_init(AVCod
+     static AVOnce init_static_once = AV_ONCE_INIT;
+     float scale = 1.0f / (16384);
+ 
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate %d\n", avctx->sample_rate);
++        return AVERROR(EINVAL);
++    }
++
+     if (avctx->codec_id == AV_CODEC_ID_IAC && avctx->sample_rate > 96000) {
+         av_log(avctx, AV_LOG_ERROR,
+                "Strange sample rate of %i, file likely corrupt or "
+Index: FFmpeg/libavcodec/lcevc_parser.c
+===================================================================
+--- FFmpeg.orig/libavcodec/lcevc_parser.c
++++ FFmpeg/libavcodec/lcevc_parser.c
+@@ -137,10 +137,10 @@ static int parse_nal_unit(AVCodecParserC
+                 tile_dimensions_type = get_bits(&gb, 2);
+                 skip_bits(&gb, 4);
+                 if (processed_planes_type_flag)
+-                    skip_bits(&gb, 4);
++                    skip_bits(&gb, 8);
+                 if (temporal_step_width_modifier_signalled_flag)
+                     skip_bits(&gb, 8);
+-                if (upsample_type)
++                if (upsample_type == 4)
+                     skip_bits_long(&gb, 64);
+                 if (level1_filtering_signalled_flag)
+                     skip_bits(&gb, 8);
+Index: FFmpeg/libavcodec/libspeexdec.c
+===================================================================
+--- FFmpeg.orig/libavcodec/libspeexdec.c
++++ FFmpeg/libavcodec/libspeexdec.c
+@@ -94,6 +94,10 @@ static av_cold int libspeex_decode_init(
+     s->frame_size      =  160 << spx_mode;
+     if (!avctx->sample_rate)
+         avctx->sample_rate = 8000 << spx_mode;
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate: %d\n", avctx->sample_rate);
++        return AVERROR_INVALIDDATA;
++    }
+ 
+     if (channels < 1 || channels > 2) {
+         /* libspeex can handle mono or stereo if initialized as stereo */
+Index: FFmpeg/libavcodec/libsvtav1.c
+===================================================================
+--- FFmpeg.orig/libavcodec/libsvtav1.c
++++ FFmpeg/libavcodec/libsvtav1.c
+@@ -37,6 +37,7 @@
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/avassert.h"
+ 
++#include "av1_parse.h"
+ #include "codec_internal.h"
+ #include "dovi_rpu.h"
+ #include "encode.h"
+@@ -627,6 +628,38 @@ static AVBufferRef *get_output_ref(AVCod
+     return av_buffer_pool_get(svt_enc->pool);
+ }
+ 
++/* Check whether a temporal unit marked EB_AV1_NON_REF_PICTURE contains at most
++ * one frame (and no sequence header). SVT-AV1 packs hidden reference frames
++ * ahead of the shown frame into the same temporal unit while keeping only the
++ * shown frame's pic_type, so multi-frame packets are not disposable.
++ */
++static int svt_pkt_is_disposable(const uint8_t *buf, int size)
++{
++    int nb_frames = 0;
++
++    while (size > 0) {
++        int64_t obu_size;
++        int start_pos, type, temporal_id, spatial_id;
++        int len = parse_obu_header(buf, size, &obu_size, &start_pos,
++                                   &type, &temporal_id, &spatial_id);
++        if (len <= 0)
++            return 0;
++
++        if (type == AV1_OBU_SEQUENCE_HEADER)
++            return 0;
++
++        if (type == AV1_OBU_FRAME || type == AV1_OBU_FRAME_HEADER) {
++            if (++nb_frames > 1)
++                return 0;
++        }
++
++        buf  += len;
++        size -= len;
++    }
++
++    return 1;
++}
++
+ static int eb_receive_packet(AVCodecContext *avctx, AVPacket *pkt)
+ {
+     SvtContext  *svt_enc = avctx->priv_data;
+@@ -732,7 +765,9 @@ static int eb_receive_packet(AVCodecCont
+         break;
+     }
+ 
+-    if (headerPtr->pic_type == EB_AV1_NON_REF_PICTURE)
++    if (headerPtr->pic_type == EB_AV1_NON_REF_PICTURE &&
++        !(headerPtr->flags & EB_BUFFERFLAG_IS_ALT_REF) &&
++        svt_pkt_is_disposable(pkt->data, pkt->size))
+         pkt->flags |= AV_PKT_FLAG_DISPOSABLE;
+ 
+ #if !(SVT_AV1_CHECK_VERSION(2, 0, 0))
+Index: FFmpeg/libavcodec/mpegaudiodec_template.c
+===================================================================
+--- FFmpeg.orig/libavcodec/mpegaudiodec_template.c
++++ FFmpeg/libavcodec/mpegaudiodec_template.c
+@@ -284,6 +284,11 @@ static av_cold int decode_ctx_init(AVCod
+ {
+     static AVOnce init_static_once = AV_ONCE_INIT;
+ 
++    if (avctx->codec_id == AV_CODEC_ID_AHX && avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Sample rate must be set for AHX\n");
++        return AVERROR(EINVAL);
++    }
++
+     s->avctx = avctx;
+ 
+ #if USE_FLOATS
+Index: FFmpeg/libavcodec/nvenc.c
+===================================================================
+--- FFmpeg.orig/libavcodec/nvenc.c
++++ FFmpeg/libavcodec/nvenc.c
+@@ -1951,10 +1951,10 @@ static av_cold int nvenc_setup_encoder(A
+         }
+     }
+ 
+-    if (avctx->gop_size > 0) {
++    if (avctx->gop_size > 1) {
+         // only overwrite preset if a GOP size was selected as input
+         ctx->encode_config.gopLength = avctx->gop_size;
+-    } else if (avctx->gop_size == 0) {
++    } else if (avctx->gop_size >= 0) {
+         ctx->encode_config.frameIntervalP = 0;
+         ctx->encode_config.gopLength = 1;
+     }
+Index: FFmpeg/libavcodec/prores_raw_parser.c
+===================================================================
+--- FFmpeg.orig/libavcodec/prores_raw_parser.c
++++ FFmpeg/libavcodec/prores_raw_parser.c
+@@ -28,6 +28,10 @@ static int prores_raw_parse(AVCodecParse
+ {
+     GetByteContext gb;
+ 
++    /* This parser only performs analysis */
++    *poutbuf      = buf;
++    *poutbuf_size = buf_size;
++
+     switch (avctx->codec_tag) {
+     case 0:
+         break;
+@@ -90,10 +94,6 @@ static int prores_raw_parse(AVCodecParse
+     s->field_order = AV_FIELD_PROGRESSIVE;
+     s->picture_structure = AV_PICTURE_STRUCTURE_FRAME;
+ 
+-    /* This parser only performs analysis */
+-    *poutbuf      = buf;
+-    *poutbuf_size = buf_size;
+-
+     return buf_size;
+ }
+ 
+Index: FFmpeg/libavcodec/proresenc_anatoliy.c
+===================================================================
+--- FFmpeg.orig/libavcodec/proresenc_anatoliy.c
++++ FFmpeg/libavcodec/proresenc_anatoliy.c
+@@ -480,13 +480,14 @@ static av_always_inline int encode_alpha
+     }
+ }
+ 
+-static inline void subimage_with_fill_template(const uint16_t *src, unsigned x, unsigned y,
+-                                               unsigned stride, unsigned width, unsigned height, uint16_t *dst,
++static inline void subimage_with_fill_template(const uint16_t *src, int x, int y,
++                                               ptrdiff_t stride, unsigned width, unsigned height, uint16_t *dst,
+                                                unsigned dst_width, unsigned dst_height, int is_alpha_plane,
+                                                int is_interlaced, int is_top_field)
+ {
+     int box_width = FFMIN(width - x, dst_width);
+-    int i, j, src_stride, box_height;
++    int i, j, box_height;
++    ptrdiff_t src_stride;
+     uint16_t last_pix, *last_line;
+ 
+     if (!is_interlaced) {
+@@ -529,7 +530,7 @@ static inline void subimage_with_fill_te
+ }
+ 
+ static void subimage_with_fill(const uint16_t *src, unsigned x, unsigned y,
+-        unsigned stride, unsigned width, unsigned height, uint16_t *dst,
++        ptrdiff_t stride, unsigned width, unsigned height, uint16_t *dst,
+         unsigned dst_width, unsigned dst_height, int is_interlaced, int is_top_field)
+ {
+     subimage_with_fill_template(src, x, y, stride, width, height, dst, dst_width, dst_height, 0, is_interlaced, is_top_field);
+@@ -537,7 +538,7 @@ static void subimage_with_fill(const uin
+ 
+ /* reorganize alpha data and convert 10b -> 16b */
+ static void subimage_alpha_with_fill(const uint16_t *src, unsigned x, unsigned y,
+-                               unsigned stride, unsigned width, unsigned height, uint16_t *dst,
++                               ptrdiff_t stride, unsigned width, unsigned height, uint16_t *dst,
+                                unsigned dst_width, unsigned dst_height, int is_interlaced, int is_top_field)
+ {
+     subimage_with_fill_template(src, x, y, stride, width, height, dst, dst_width, dst_height, 1, is_interlaced, is_top_field);
+Index: FFmpeg/libavcodec/qdm2.c
+===================================================================
+--- FFmpeg.orig/libavcodec/qdm2.c
++++ FFmpeg/libavcodec/qdm2.c
+@@ -1766,6 +1766,10 @@ static av_cold int qdm2_decode_init(AVCo
+     av_channel_layout_default(&avctx->ch_layout, s->channels);
+ 
+     avctx->sample_rate = bytestream2_get_be32u(&gb);
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate %d\n", avctx->sample_rate);
++        return AVERROR_INVALIDDATA;
++    }
+     avctx->bit_rate    = bytestream2_get_be32u(&gb);
+     s->group_size      = bytestream2_get_be32u(&gb);
+     s->fft_size        = bytestream2_get_be32u(&gb);
+Index: FFmpeg/libavcodec/ra144dec.c
+===================================================================
+--- FFmpeg.orig/libavcodec/ra144dec.c
++++ FFmpeg/libavcodec/ra144dec.c
+@@ -43,6 +43,8 @@ static av_cold int ra144_decode_init(AVC
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_S16;
++    if (!avctx->sample_rate)
++        avctx->sample_rate = 8000;
+ 
+     return 0;
+ }
+Index: FFmpeg/libavcodec/ra288.c
+===================================================================
+--- FFmpeg.orig/libavcodec/ra288.c
++++ FFmpeg/libavcodec/ra288.c
+@@ -74,6 +74,8 @@ static av_cold int ra288_decode_init(AVC
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_FLT;
++    if (!avctx->sample_rate)
++        avctx->sample_rate = 8000;
+ 
+     if (avctx->block_align != 38) {
+         av_log(avctx, AV_LOG_ERROR, "unsupported block align\n");
+Index: FFmpeg/libavcodec/sipr.c
+===================================================================
+--- FFmpeg.orig/libavcodec/sipr.c
++++ FFmpeg/libavcodec/sipr.c
+@@ -503,8 +503,12 @@ static av_cold int sipr_decoder_init(AVC
+     if (ctx->mode == MODE_16k) {
+         ff_sipr_init_16k(ctx);
+         ctx->decode_frame = ff_sipr_decode_frame_16k;
++        if (!avctx->sample_rate)
++            avctx->sample_rate = 16000;
+     } else {
+         ctx->decode_frame = decode_frame;
++        if (!avctx->sample_rate)
++            avctx->sample_rate = 8000;
+     }
+ 
+     for (i = 0; i < LP_FILTER_ORDER; i++)
+Index: FFmpeg/libavcodec/siren.c
+===================================================================
+--- FFmpeg.orig/libavcodec/siren.c
++++ FFmpeg/libavcodec/siren.c
+@@ -402,6 +402,8 @@ static av_cold int siren_init(AVCodecCon
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_FLT;
++    if (!avctx->sample_rate && avctx->codec_id == AV_CODEC_ID_SIREN)
++        avctx->sample_rate = 16000;
+ 
+     s->rate_control_possibilities = 16;
+     s->esf_adjustment = 7;
+Index: FFmpeg/libavcodec/vima.c
+===================================================================
+--- FFmpeg.orig/libavcodec/vima.c
++++ FFmpeg/libavcodec/vima.c
+@@ -111,6 +111,11 @@ static av_cold int decode_init(AVCodecCo
+ {
+     static AVOnce init_static_once = AV_ONCE_INIT;
+ 
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate: %d\n", avctx->sample_rate);
++        return AVERROR(EINVAL);
++    }
++
+     avctx->sample_fmt = AV_SAMPLE_FMT_S16;
+ 
+     ff_thread_once(&init_static_once, predict_table_init);
+Index: FFmpeg/libavcodec/vvc/dec.c
+===================================================================
+--- FFmpeg.orig/libavcodec/vvc/dec.c
++++ FFmpeg/libavcodec/vvc/dec.c
+@@ -1244,10 +1244,9 @@ static av_cold void vvc_decode_flush(AVC
+     while (s->nb_delayed)
+         wait_delayed_frame(s, NULL, &got_output);
+ 
+-    if (s->fcs) {
+-        VVCFrameContext *last = get_frame_context(s, s->fcs, s->nb_frames - 1);
+-        ff_vvc_sei_reset(&last->sei);
+-        ff_vvc_flush_dpb(last);
++    for (int i = 0; s->fcs && i < s->nb_fcs; i++) {
++        ff_vvc_sei_reset(&s->fcs[i].sei);
++        ff_vvc_flush_dpb(&s->fcs[i]);
+     }
+ 
+     s->ps.sps_id_used = 0;
+Index: FFmpeg/libavcodec/vvc/dec.h
+===================================================================
+--- FFmpeg.orig/libavcodec/vvc/dec.h
++++ FFmpeg/libavcodec/vvc/dec.h
+@@ -64,10 +64,10 @@ typedef struct RefPicListTab {
+ } RefPicListTab;
+ 
+ typedef struct VVCWindow {
+-    int16_t left_offset;
+-    int16_t right_offset;
+-    int16_t top_offset;
+-    int16_t bottom_offset;
++    int left_offset;
++    int right_offset;
++    int top_offset;
++    int bottom_offset;
+ } VVCWindow;
+ 
+ typedef struct VVCFrame {
+Index: FFmpeg/libavcodec/vvc/ps.c
+===================================================================
+--- FFmpeg.orig/libavcodec/vvc/ps.c
++++ FFmpeg/libavcodec/vvc/ps.c
+@@ -25,6 +25,7 @@
+ #include "libavcodec/cbs_h266.h"
+ #include "libavcodec/decode.h"
+ #include "libavcodec/h2645data.h"
++#include "libavutil/imgutils.h"
+ #include "libavutil/mem.h"
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/refstruct.h"
+@@ -757,6 +758,12 @@ static int decode_ps(VVCParamSets *ps, A
+     if (!rsps)
+         return AVERROR_INVALIDDATA;
+ 
++    ret = av_image_check_size2(rpps->pps_pic_width_in_luma_samples,
++                               rpps->pps_pic_height_in_luma_samples,
++                               c->max_pixels, AV_PIX_FMT_NONE, 0, c);
++    if (ret < 0)
++        return ret;
++
+     ret = decode_sps(ps, c, rsps, is_clvss);
+     if (ret < 0)
+         return ret;
+Index: FFmpeg/libavcodec/vvc/refs.c
+===================================================================
+--- FFmpeg.orig/libavcodec/vvc/refs.c
++++ FFmpeg/libavcodec/vvc/refs.c
+@@ -438,12 +438,15 @@ static VVCFrame *generate_missing_ref(VV
+     return frame;
+ }
+ 
+-#define CHECK_MAX(d) (frame->ref_##d * frame->sps->r->sps_pic_##d##_max_in_luma_samples >= ref->ref_##d * (frame->pps->r->pps_pic_##d##_in_luma_samples - max))
++#define CHECK_MAX(d) ((int64_t)frame->ref_##d * frame->sps->r->sps_pic_##d##_max_in_luma_samples >= (int64_t)ref->ref_##d * (frame->pps->r->pps_pic_##d##_in_luma_samples - max))
+ #define CHECK_SAMPLES(d) (frame->pps->r->pps_pic_##d##_in_luma_samples == ref->pps->r->pps_pic_##d##_in_luma_samples)
+ static int check_candidate_ref(const VVCFrame *frame, const VVCRefPic *refp)
+ {
+     const VVCFrame *ref = refp->ref;
+ 
++    if (ref->sps != frame->sps)
++        return 0;
++
+     if (refp->is_scaled) {
+         const int max = FFMAX(8, frame->sps->min_cb_size_y);
+         return frame->ref_width * 2 >= ref->ref_width &&
+@@ -455,7 +458,7 @@ static int check_candidate_ref(const VVC
+     return CHECK_SAMPLES(width) && CHECK_SAMPLES(height);
+ }
+ 
+-#define RPR_SCALE(f) (((ref->f << 14) + (fc->ref->f >> 1)) / fc->ref->f)
++#define RPR_SCALE(f) ((((int64_t)ref->f << 14) + (fc->ref->f >> 1)) / fc->ref->f)
+ /* add a reference with the given poc to the list and mark it as used in DPB */
+ static int add_candidate_ref(VVCContext *s, VVCFrameContext *fc, RefPicList *list,
+                              int poc, int ref_flag, uint8_t use_msb)
+Index: FFmpeg/libavcodec/vvc/thread.c
+===================================================================
+--- FFmpeg.orig/libavcodec/vvc/thread.c
++++ FFmpeg/libavcodec/vvc/thread.c
+@@ -233,11 +233,10 @@ static void frame_thread_add_score(VVCCo
+ 
+ static void sheduled_done(VVCFrameThread *ft, atomic_int *scheduled)
+ {
+-    if (atomic_fetch_sub(scheduled, 1) == 1) {
+-        ff_mutex_lock(&ft->lock);
++    ff_mutex_lock(&ft->lock);
++    if (atomic_fetch_sub(scheduled, 1) == 1)
+         ff_cond_signal(&ft->cond);
+-        ff_mutex_unlock(&ft->lock);
+-    }
++    ff_mutex_unlock(&ft->lock);
+ }
+ 
+ static void progress_done(VVCProgressListener *_l, const int type)
+Index: FFmpeg/libavcodec/ws-snd1.c
+===================================================================
+--- FFmpeg.orig/libavcodec/ws-snd1.c
++++ FFmpeg/libavcodec/ws-snd1.c
+@@ -44,6 +44,11 @@ static const int8_t ws_adpcm_4bit[] = {
+ 
+ static av_cold int ws_snd_decode_init(AVCodecContext *avctx)
+ {
++    if (avctx->sample_rate <= 0) {
++        av_log(avctx, AV_LOG_ERROR, "Invalid sample rate: %d\n", avctx->sample_rate);
++        return AVERROR(EINVAL);
++    }
++
+     av_channel_layout_uninit(&avctx->ch_layout);
+     avctx->ch_layout      = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
+     avctx->sample_fmt     = AV_SAMPLE_FMT_U8;
+Index: FFmpeg/libavfilter/avfilter.c
+===================================================================
+--- FFmpeg.orig/libavfilter/avfilter.c
++++ FFmpeg/libavfilter/avfilter.c
+@@ -1294,7 +1294,8 @@ static int filter_activate_default(AVFil
+         if (li->frame_wanted_out)
+             return request_frame_to_filter(filter->outputs[i]);
+     }
+-    if (!filter->nb_outputs) {
++    if (!filter->nb_outputs &&
++        !ff_link_internal(filter->inputs[0])->status_out) {
+         ff_inlink_request_frame(filter->inputs[0]);
+         return 0;
+     }
+Index: FFmpeg/libavfilter/avfiltergraph.c
+===================================================================
+--- FFmpeg.orig/libavfilter/avfiltergraph.c
++++ FFmpeg/libavfilter/avfiltergraph.c
+@@ -1599,6 +1599,8 @@ int avfilter_graph_request_oldest(AVFilt
+     av_assert1(oldesti->age_index >= 0);
+     frame_count = oldesti->l.frame_count_out;
+     while (frame_count == oldesti->l.frame_count_out) {
++        if (oldesti->status_in && !ff_framequeue_queued_frames(&oldesti->fifo))
++            return oldesti->status_in == AVERROR_EOF ? 0 : oldesti->status_in;
+         r = ff_filter_graph_run_once(graph);
+         if (r == FFERROR_BUFFERSRC_EMPTY)
+             r = 0;
+Index: FFmpeg/libavformat/av1dec.c
+===================================================================
+--- FFmpeg.orig/libavformat/av1dec.c
++++ FFmpeg/libavformat/av1dec.c
+@@ -225,9 +225,18 @@ static int annexb_read_packet(AVFormatCo
+ {
+     AV1DemuxContext *const c = s->priv_data;
+     uint32_t obu_unit_size;
+-    int64_t pos = c->pos;
++    int64_t pos;
+     int ret, len;
+ 
++    if (s->io_repositioned) {
++        av_bsf_flush(c->bsf);
++        c->temporal_unit_size = 0;
++        c->frame_unit_size = 0;
++        c->pos = avio_tell(s->pb);
++        s->io_repositioned = 0;
++    }
++    pos = c->pos;
++
+ retry:
+     if (avio_feof(s->pb)) {
+         if (c->temporal_unit_size || c->frame_unit_size)
+@@ -293,7 +302,7 @@ const FFInputFormat ff_av1_demuxer = {
+     .p.name         = "av1",
+     .p.long_name    = NULL_IF_CONFIG_SMALL("AV1 Annex B"),
+     .p.extensions   = "obu",
+-    .p.flags        = AVFMT_GENERIC_INDEX | AVFMT_NOTIMESTAMPS,
++    .p.flags        = AVFMT_GENERIC_INDEX | AVFMT_NO_BYTE_SEEK | AVFMT_NOTIMESTAMPS,
+     .p.priv_class   = &av1_demuxer_class,
+     .priv_data_size = sizeof(AV1DemuxContext),
+     .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,
+Index: FFmpeg/libavformat/cafdec.c
+===================================================================
+--- FFmpeg.orig/libavformat/cafdec.c
++++ FFmpeg/libavformat/cafdec.c
+@@ -127,7 +127,7 @@ static int read_kuki_chunk(AVFormatConte
+         /* The magic cookie format for AAC is an mp4 esds atom.
+            The lavc AAC decoder requires the data from the codec specific
+            description as extradata input. */
+-        int strt, skip;
++        int64_t strt, skip;
+ 
+         strt = avio_tell(pb);
+         ff_mov_read_esds(s, pb);
+@@ -264,7 +264,7 @@ static int read_pakt_chunk(AVFormatConte
+     CafContext *caf   = s->priv_data;
+     int64_t pos = 0, ccount, num_packets;
+     unsigned priming;
+-    int i;
++    int i, nb_frames = caf->frames_per_packet;
+     int ret;
+ 
+     ccount = avio_tell(pb);
+@@ -293,7 +293,14 @@ static int read_pakt_chunk(AVFormatConte
+         if (!num_packets) {
+             if (caf->data_size < 0)
+                 return AVERROR_INVALIDDATA;
+-            num_packets = caf->data_size / caf->bytes_per_packet;
++            if (caf->data_size)
++                num_packets = caf->data_size / caf->bytes_per_packet;
++            else /* no data chunk yet */
++                num_packets = st->nb_frames / caf->frames_per_packet +
++                              !!(st->nb_frames % caf->frames_per_packet);
++            if (num_packets > INT64_MAX / FFMAX(caf->bytes_per_packet,
++                                                caf->frames_per_packet))
++                return AVERROR_INVALIDDATA;
+         }
+         st->duration = caf->frames_per_packet * num_packets - priming;
+         pos          = caf-> bytes_per_packet * num_packets;
+@@ -306,12 +313,20 @@ static int read_pakt_chunk(AVFormatConte
+             if (ret < 0)
+                 return ret;
+             pos += caf->bytes_per_packet ? caf->bytes_per_packet : ff_mp4_read_descr_len(pb);
+-            st->duration += caf->frames_per_packet ? caf->frames_per_packet : ff_mp4_read_descr_len(pb);
++            nb_frames = caf->frames_per_packet ? caf->frames_per_packet : ff_mp4_read_descr_len(pb);
++            st->duration += nb_frames;
+         }
+     }
+-    st->duration -= caf->remainder;
+-    if (st->duration < 0)
++    if (st->duration < caf->remainder)
+         return AVERROR_INVALIDDATA;
++    /* remainder frames are discarded from the last packet, so they cannot
++     * exceed the last packet's frame count; ignore impossible values rather
++     * than rejecting files with bad muxer accounting */
++    if (caf->remainder > nb_frames) {
++        av_log(s, AV_LOG_WARNING, "Ignoring remainder larger than the last packet\n");
++        caf->remainder = 0;
++    }
++    st->duration -= caf->remainder;
+ 
+     if (avio_tell(pb) - ccount > size || size > INT64_MAX - ccount) {
+         av_log(s, AV_LOG_ERROR, "error reading packet table\n");
+@@ -387,6 +402,8 @@ static int read_header(AVFormatContext *
+ 
+         switch (tag) {
+         case MKBETAG('d','a','t','a'):
++            if (size < 4 && size != -1)
++                return AVERROR_INVALIDDATA;
+             avio_skip(pb, 4); /* edit count */
+             caf->data_start = avio_tell(pb);
+             caf->data_size  = size < 0 ? -1 : size - 4;
+@@ -431,7 +448,9 @@ static int read_header(AVFormatContext *
+             break;
+         }
+ 
+-        if (size > 0 && (pb->seekable & AVIO_SEEKABLE_NORMAL)) {
++        /* skip the rest of the chunk, without skipping data on pipes */
++        if (size > 0 && (tag != MKBETAG('d','a','t','a') ||
++                         (pb->seekable & AVIO_SEEKABLE_NORMAL))) {
+             if (pos > INT64_MAX - size)
+                 return AVERROR_INVALIDDATA;
+             avio_seek(pb, pos + size, SEEK_SET);
+@@ -488,7 +507,7 @@ static int read_packet(AVFormatContext *
+         return AVERROR_EOF;
+ 
+     /* don't read past end of data chunk */
+-    if (caf->data_size > 0) {
++    if (caf->data_size >= 0) {
+         left = (caf->data_start + caf->data_size) - avio_tell(pb);
+         if (!left)
+             return AVERROR_EOF;
+@@ -563,9 +582,16 @@ static int read_seek(AVFormatContext *s,
+ 
+     if (caf->frames_per_packet > 0 && caf->bytes_per_packet > 0) {
+         /* calculate new byte position based on target frame position */
+-        pos = caf->bytes_per_packet * (timestamp / caf->frames_per_packet);
+-        if (caf->data_size > 0)
+-            pos = FFMIN(pos, caf->data_size);
++        int64_t limit = caf->data_size >= 0 ? caf->data_size : INT64_MAX;
++
++        packet_cnt = timestamp / caf->frames_per_packet;
++        if (packet_cnt > limit / caf->bytes_per_packet) {
++            if (caf->data_size < 0)
++                return -1;
++            pos = limit;
++        } else {
++            pos = packet_cnt * caf->bytes_per_packet;
++        }
+         packet_cnt = pos / caf->bytes_per_packet;
+         frame_cnt  = caf->frames_per_packet * packet_cnt - st->codecpar->initial_padding;
+     } else if (sti->nb_index_entries) {
+@@ -578,6 +604,8 @@ static int read_seek(AVFormatContext *s,
+         return -1;
+     }
+ 
++    if (pos > INT64_MAX - caf->data_start)
++        return -1;
+     if (avio_seek(s->pb, pos + caf->data_start, SEEK_SET) < 0)
+         return -1;
+ 
+Index: FFmpeg/libavformat/librist.c
+===================================================================
+--- FFmpeg.orig/libavformat/librist.c
++++ FFmpeg/libavformat/librist.c
+@@ -117,7 +117,10 @@ static int librist_close(URLContext *h)
+         ret = rist_destroy(s->ctx);
+     s->ctx = NULL;
+ 
+-    return risterr2ret(ret);
++    if (ret < 0)
++        return risterr2ret(ret);
++
++    return 0;
+ }
+ 
+ static int librist_open(URLContext *h, const char *uri, int flags)
+Index: FFmpeg/libavformat/tls_gnutls.c
+===================================================================
+--- FFmpeg.orig/libavformat/tls_gnutls.c
++++ FFmpeg/libavformat/tls_gnutls.c
+@@ -25,6 +25,8 @@
+ #include <gnutls/dtls.h>
+ #include <gnutls/x509.h>
+ 
++#include "config_components.h"
++
+ #include "avformat.h"
+ #include "network.h"
+ #include "os_support.h"
+@@ -438,6 +440,7 @@ static ssize_t gnutls_url_pull(gnutls_tr
+     URLContext *uc = s->is_dtls ? s->udp : s->tcp;
+     int ret = ffurl_read(uc, buf, len);
+     if (ret >= 0) {
++#if CONFIG_UDP_PROTOCOL
+         if (s->is_dtls && s->listen && !c->dest_addr_len) {
+             int err_ret;
+ 
+@@ -449,6 +452,7 @@ static ssize_t gnutls_url_pull(gnutls_tr
+             }
+             av_log(c, AV_LOG_TRACE, "Set UDP remote addr on UDP socket, now 'connected'\n");
+         }
++#endif
+         return ret;
+     }
+     if (ret == AVERROR_EXIT)
+Index: FFmpeg/libavformat/tls_mbedtls.c
+===================================================================
+--- FFmpeg.orig/libavformat/tls_mbedtls.c
++++ FFmpeg/libavformat/tls_mbedtls.c
+@@ -32,6 +32,8 @@
+ #include <psa/crypto.h>
+ #endif
+ 
++#include "config_components.h"
++
+ #include "avformat.h"
+ #include "internal.h"
+ #include "network.h"
+@@ -383,6 +385,7 @@ static int mbedtls_recv(void *ctx, unsig
+     URLContext *h = shr->is_dtls ? shr->udp : shr->tcp;
+     int ret = ffurl_read(h, buf, len);
+     if (ret >= 0) {
++#if CONFIG_UDP_PROTOCOL
+         if (shr->is_dtls && shr->listen && !tls_ctx->dest_addr_len) {
+             int err_ret;
+ 
+@@ -394,6 +397,7 @@ static int mbedtls_recv(void *ctx, unsig
+             }
+             av_log(tls_ctx, AV_LOG_TRACE, "Set UDP remote addr on UDP socket, now 'connected'\n");
+         }
++#endif
+         return ret;
+     }
+     if (h->max_packet_size && len > h->max_packet_size)
+Index: FFmpeg/libavformat/tls_openssl.c
+===================================================================
+--- FFmpeg.orig/libavformat/tls_openssl.c
++++ FFmpeg/libavformat/tls_openssl.c
+@@ -20,7 +20,8 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
+-#include "libavutil/mem.h"
++#include "config_components.h"
++
+ #include "network.h"
+ #include "os_support.h"
+ #include "libavutil/random_seed.h"
+@@ -529,8 +530,9 @@ static int url_bio_bread(BIO *b, char *b
+ {
+     TLSContext *c = BIO_get_data(b);
+     TLSShared *s = &c->tls_shared;
+-    int ret = ffurl_read(c->tls_shared.is_dtls ? c->tls_shared.udp : c->tls_shared.tcp, buf, len);
++    int ret = ffurl_read(s->is_dtls ? s->udp : s->tcp, buf, len);
+     if (ret >= 0) {
++#if CONFIG_UDP_PROTOCOL
+         if (s->is_dtls && s->listen && !c->dest_addr_len) {
+             int err_ret;
+ 
+@@ -542,6 +544,7 @@ static int url_bio_bread(BIO *b, char *b
+             }
+             av_log(c, AV_LOG_TRACE, "Set UDP remote addr on UDP socket, now 'connected'\n");
+         }
++#endif
+ 
+         return ret;
+     }
+Index: FFmpeg/libavformat/tls_schannel.c
+===================================================================
+--- FFmpeg.orig/libavformat/tls_schannel.c
++++ FFmpeg/libavformat/tls_schannel.c
+@@ -864,6 +864,7 @@ static int tls_handshake_loop(URLContext
+                 goto fail;
+             }
+             c->enc_buf_offset += ret;
++#if CONFIG_UDP_PROTOCOL
+             if (s->is_dtls && !recv_addr_len) {
+                 ff_udp_get_last_recv_addr(uc, &recv_addr, &recv_addr_len);
+ 
+@@ -876,6 +877,7 @@ static int tls_handshake_loop(URLContext
+                     av_log(h, AV_LOG_TRACE, "Set UDP remote addr on UDP socket, now 'connected'\n");
+                 }
+             }
++#endif
+         }
+ 
+         /* input buffers */
+Index: FFmpeg/libavformat/tls_securetransport.c
+===================================================================
+--- FFmpeg.orig/libavformat/tls_securetransport.c
++++ FFmpeg/libavformat/tls_securetransport.c
+@@ -363,11 +363,14 @@ static int map_ssl_error(OSStatus status
+ static int tls_read(URLContext *h, uint8_t *buf, int size)
+ {
+     TLSContext *c = h->priv_data;
++    URLContext *uc = c->tls_shared.tcp;
+     size_t available = 0, processed = 0;
+     int ret;
+     SSLGetBufferedReadSize(c->ssl_context, &available);
+     if (available)
+         size = FFMIN(available, size);
++    uc->flags &= ~AVIO_FLAG_NONBLOCK;
++    uc->flags |= h->flags & AVIO_FLAG_NONBLOCK;
+     ret = SSLRead(c->ssl_context, buf, size, &processed);
+     ret = map_ssl_error(ret, processed);
+     if (ret > 0)
+@@ -380,8 +383,12 @@ static int tls_read(URLContext *h, uint8
+ static int tls_write(URLContext *h, const uint8_t *buf, int size)
+ {
+     TLSContext *c = h->priv_data;
++    URLContext *uc = c->tls_shared.tcp;
+     size_t processed = 0;
+-    int ret = SSLWrite(c->ssl_context, buf, size, &processed);
++    int ret;
++    uc->flags &= ~AVIO_FLAG_NONBLOCK;
++    uc->flags |= h->flags & AVIO_FLAG_NONBLOCK;
++    ret = SSLWrite(c->ssl_context, buf, size, &processed);
+     ret = map_ssl_error(ret, processed);
+     if (ret > 0)
+         return ret;
+Index: FFmpeg/libavutil/eval.c
+===================================================================
+--- FFmpeg.orig/libavutil/eval.c
++++ FFmpeg/libavutil/eval.c
+@@ -256,19 +256,19 @@ static double eval_expr(Parser *p, AVExp
+ 
+         case e_random: {
+             COMPUTE_NEXT_RANDOM();
+-            return r * (1.0/UINT64_MAX);
++            return e->value * r * (1.0/UINT64_MAX);
+         }
+         case e_randomi: {
+             double min = eval_expr(p, e->param[1]);
+             double max = eval_expr(p, e->param[2]);
+             COMPUTE_NEXT_RANDOM();
+-            return min + (max - min) * r / UINT64_MAX;
++            return e->value * (min + (max - min) * r / UINT64_MAX);
+         }
+         case e_while: {
+             double d = NAN;
+             while (eval_expr(p, e->param[0]))
+                 d=eval_expr(p, e->param[1]);
+-            return d;
++            return e->value * d;
+         }
+         case e_taylor: {
+             double t = 1, d = 0, v;
+@@ -286,7 +286,7 @@ static double eval_expr(Parser *p, AVExp
+                 t *= x / (i+1);
+             }
+             p->var[id] = var0;
+-            return d;
++            return e->value * d;
+         }
+         case e_root: {
+             int i, j;
+@@ -328,7 +328,7 @@ static double eval_expr(Parser *p, AVExp
+                 }
+             }
+             p->var[0] = var0;
+-            return -low_v<high_v ? low : high;
++            return e->value * (-low_v<high_v ? low : high);
+         }
+         default: {
+             double d = eval_expr(p, e->param[0]);
+Index: FFmpeg/libavutil/hwcontext_vulkan.c
+===================================================================
+--- FFmpeg.orig/libavutil/hwcontext_vulkan.c
++++ FFmpeg/libavutil/hwcontext_vulkan.c
+@@ -731,7 +731,9 @@ static const VulkanOptExtension optional
+ 
+ static const VulkanOptExtension optional_device_exts[] = {
+     /* Misc or required by other extensions */
+-    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,               FF_VK_EXT_PORTABILITY_SUBSET     },
++    /* Disabled in the registry and dropped from the headers, but existing
++     * portability implementations still expose it and require it enabled */
++    { "VK_KHR_portability_subset",                            FF_VK_EXT_PORTABILITY_SUBSET     },
+     { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,                  FF_VK_EXT_PUSH_DESCRIPTOR        },
+     { VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,              FF_VK_EXT_DEVICE_DRM             },
+     { VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,              FF_VK_EXT_ATOMIC_FLOAT           },
+Index: FFmpeg/libavutil/tests/eval.c
+===================================================================
+--- FFmpeg.orig/libavutil/tests/eval.c
++++ FFmpeg/libavutil/tests/eval.c
+@@ -125,6 +125,11 @@ int main(int argc, char **argv)
+         "root(sin(ld(0))-1, 2)",
+         "root(sin(ld(0))+6+sin(ld(0)/12)-log(ld(0)), 100)",
+         "7000000B*random(0)",
++        "-taylor(1, 1)",
++        "100-root(ld(0)-3, 10)",
++        "st(0, 0); 100-while(lt(ld(0), 3), st(0, ld(0)+1)*2)",
++        "st(0, 42); st(1, random(0)); st(0, 42); ld(1)-random(0)",
++        "st(0, 42); 100-randomi(0, 10, 20)",
+         "squish(2)",
+         "-squish(2)",
+         "gauss(0.1)",
+Index: FFmpeg/tests/fate/als.mak
+===================================================================
+--- FFmpeg.orig/tests/fate/als.mak
++++ FFmpeg/tests/fate/als.mak
+@@ -12,5 +12,9 @@ FATE_ALS += fate-mpeg4-als-conformance-0
+ fate-mpeg4-als-conformance-09: CMD = crc -i $(TARGET_SAMPLES)/lossless-audio/als_09_512ch2k16b.mp4
+ 
+ FATE_ALS := $(if $(call CRC, MOV, ALS), $(FATE_ALS))
++
++FATE_ALS += $(if $(call CRC, MOV, ALS, PCM_F32LE_ENCODER), fate-mpeg4-als-conformance-07)
++fate-mpeg4-als-conformance-07: CMD = crc -xerror -err_detect crccheck+explode -i $(TARGET_SAMPLES)/lossless-audio/als_07_2ch192k32bF.mp4 -c:a pcm_f32le
++
+ FATE_SAMPLES_AVCONV-yes += $(FATE_ALS)
+ fate-als: $(FATE_ALS)
+Index: FFmpeg/tests/fate/caf.mak
+===================================================================
+--- FFmpeg.orig/tests/fate/caf.mak
++++ FFmpeg/tests/fate/caf.mak
+@@ -1,6 +1,26 @@
+ FATE_CAF_FFMPEG-$(call CRC, CAF) += fate-caf-demux
+ fate-caf-demux: CMD = crc -i $(TARGET_SAMPLES)/caf/caf-pcm16.caf -c copy
+ 
++FATE_CAF_FFMPEG-$(call DEMMUX, CAF, FRAMECRC, PIPE_PROTOCOL) += fate-caf-ima4-demux
++fate-caf-ima4-demux: CMD = framecrc -i $(TARGET_SAMPLES)/caf/ima4.caf -c copy
++
++FATE_CAF_FFMPEG-$(call DEMMUX, CAF, FRAMECRC, PIPE_PROTOCOL) += fate-caf-ilbc-demux
++fate-caf-ilbc-demux: CMD = framecrc -i $(TARGET_SAMPLES)/caf/ilbc.caf -c copy
++
++FATE_CAF_FFMPEG-$(call DEMMUX, CAF, FRAMECRC, PIPE_PROTOCOL) += fate-caf-ima4-pipe
++fate-caf-ima4-pipe: CMD = cat $(SAMPLES)/caf/ima4.caf | framecrc -i pipe: -c copy
++fate-caf-ima4-pipe: REF = $(SRC_PATH)/tests/ref/fate/caf-ima4-demux
++
++FATE_CAF_FFMPEG-$(call DEMMUX, CAF, FRAMECRC, PIPE_PROTOCOL) += fate-caf-ilbc-pipe
++fate-caf-ilbc-pipe: CMD = cat $(SAMPLES)/caf/ilbc.caf | framecrc -i pipe: -c copy
++fate-caf-ilbc-pipe: REF = $(SRC_PATH)/tests/ref/fate/caf-ilbc-demux
++
++# Looped IMA4 stream copy writes a remainder exceeding one packet; the demuxer
++# must ignore the invalid remainder and read through the last packet.
++FATE_CAF_FFMPEG_FFPROBE-$(call REMUX, CAF) += fate-caf-ima4-loop-remux
++fate-caf-ima4-loop-remux: CMD = stream_remux caf $(TARGET_SAMPLES)/caf/ima4.caf "-stream_loop 1" caf "" \
++    "-ss 0.4" "-c copy" "-count_packets -show_entries stream=duration_ts,nb_read_packets -of compact"
++
+ FATE_CAF_FFMPEG_FFPROBE-$(call REMUX, CAF, MOV_DEMUXER) += fate-caf-alac-remux
+ fate-caf-alac-remux: CMD = transcode m4a $(TARGET_SAMPLES)/lossless-audio/inside.m4a caf "-map 0:a -c copy -metadata major_brand= " "-c copy -t 0.2" "-show_entries format_tags"
+ 
+Index: FFmpeg/tests/fate/ffmpeg.mak
+===================================================================
+--- FFmpeg.orig/tests/fate/ffmpeg.mak
++++ FFmpeg/tests/fate/ffmpeg.mak
+@@ -1,6 +1,9 @@
+ FATE_FFMPEG-$(call FILTERFRAMECRC, COLOR) += fate-ffmpeg-filter_complex
+ fate-ffmpeg-filter_complex: CMD = framecrc -filter_complex color=d=1:r=5 -fflags +bitexact
+ 
++FATE_FFMPEG-$(call FILTERFRAMECRC, COLOR SPLIT NULLSINK NULL) += fate-ffmpeg-filter_complex-nullsink
++fate-ffmpeg-filter_complex-nullsink: CMD = framecrc -filter_complex "color=d=1:r=5,split[a][b];[a]nullsink;[b]null" -fflags +bitexact
++
+ # Ticket 6603
+ FATE_FFMPEG-$(call FILTERFRAMECRC, AEVALSRC ASETNSAMPLES ARESAMPLE, AC3_FIXED_ENCODER) += fate-ffmpeg-filter_complex_audio
+ fate-ffmpeg-filter_complex_audio: CMD = framecrc -auto_conversion_filters -filter_complex "aevalsrc=0:d=0.1,asetnsamples=1537" -c ac3_fixed
+Index: FFmpeg/tests/fate/seek.mak
+===================================================================
+--- FFmpeg.orig/tests/fate/seek.mak
++++ FFmpeg/tests/fate/seek.mak
+@@ -181,6 +181,7 @@ FATE_SEEK += $(FATE_SEEK_LAVF_IMAGE2PIPE
+ 
+ # extra files
+ 
++FATE_SEEK_EXTRA-$(CONFIG_AV1_DEMUXER)   += fate-seek-av1-annexb
+ FATE_SEEK_EXTRA-$(CONFIG_MP3_DEMUXER)   += fate-seek-extra-mp3
+ FATE_SEEK_EXTRA-$(call ALLYES, CACHE_PROTOCOL PIPE_PROTOCOL MP3_DEMUXER) += fate-seek-cache-pipe
+ FATE_SEEK_EXTRA-$(CONFIG_MATROSKA_DEMUXER) += fate-seek-mkv-codec-delay
+@@ -189,6 +190,7 @@ FATE_SEEK_EXTRA-$(call ALLYES, MOV_DEMUX
+ FATE_SEEK_EXTRA-$(call ALLYES, MOV_DEMUXER) += fate-seek-test-iibbibb-mp4
+ FATE_SEEK_EXTRA-$(call ALLYES, MOV_DEMUXER) += fate-seek-test-iibbibb-neg-ctts-mp4
+ 
++fate-seek-av1-annexb: CMD = run libavformat/tests/seek$(EXESUF) $(TARGET_SAMPLES)/av1/annexb.obu
+ fate-seek-extra-mp3:  CMD = run libavformat/tests/seek$(EXESUF) $(TARGET_SAMPLES)/gapless/gapless.mp3 -fastseek 1
+ fate-seek-extra-mp4:  CMD = run libavformat/tests/seek$(EXESUF) $(TARGET_SAMPLES)/mov/buck480p30_na.mp4 -duration 180 -frames 4
+ fate-seek-empty-edit-mp4:  CMD = run libavformat/tests/seek$(EXESUF) $(TARGET_SAMPLES)/mov/empty_edit_5s.mp4 -duration 15 -frames 4
+Index: FFmpeg/tests/ref/fate/caf-ilbc-demux
+===================================================================
+--- /dev/null
++++ FFmpeg/tests/ref/fate/caf-ilbc-demux
+@@ -0,0 +1,19 @@
++#extradata 0:        8, 0x032000a0
++#tb 0: 1/8000
++#media_type 0: audio
++#codec_id 0: ilbc
++#sample_rate 0: 8000
++#channel_layout_name 0: mono
++0,        -40,        -40,      160,       38, 0x54a91365, S=1, Skip Samples,       10, 0x01900028
++0,        120,        120,      160,       38, 0x559f10e4
++0,        280,        280,      160,       38, 0x4cd510a5
++0,        440,        440,      160,       38, 0x5bc61362
++0,        600,        600,      160,       38, 0x745a1383
++0,        760,        760,      160,       38, 0x5d6f137b
++0,        920,        920,      160,       38, 0x53d81188
++0,       1080,       1080,      160,       38, 0x4cd510a5
++0,       1240,       1240,      160,       38, 0x5bc61362
++0,       1400,       1400,      160,       38, 0x745a1383
++0,       1560,       1560,      160,       38, 0x5d6f137b
++0,       1720,       1720,      160,       38, 0x53d81188
++0,       1880,       1880,      121,       38, 0x45041103, S=1, Skip Samples,       10, 0x00ea0027
+Index: FFmpeg/tests/ref/fate/caf-ima4-demux
+===================================================================
+--- /dev/null
++++ FFmpeg/tests/ref/fate/caf-ima4-demux
+@@ -0,0 +1,156 @@
++#tb 0: 1/48000
++#media_type 0: audio
++#codec_id 0: adpcm_ima_qt
++#sample_rate 0: 48000
++#channel_layout_name 0: stereo
++0,          0,          0,       64,       68, 0x5acd1ed5
++0,         64,         64,       64,       68, 0xd6301aec
++0,        128,        128,       64,       68, 0xf2922207
++0,        192,        192,       64,       68, 0x5f941ccc
++0,        256,        256,       64,       68, 0xfb65242f
++0,        320,        320,       64,       68, 0xb47c1bee
++0,        384,        384,       64,       68, 0x92111e74
++0,        448,        448,       64,       68, 0xc06e24b4
++0,        512,        512,       64,       68, 0xb95e18a1
++0,        576,        576,       64,       68, 0x4f462154
++0,        640,        640,       64,       68, 0xfb851e8a
++0,        704,        704,       64,       68, 0x3448207e
++0,        768,        768,       64,       68, 0xfb8d1faf
++0,        832,        832,       64,       68, 0x964417de
++0,        896,        896,       64,       68, 0x6200261e
++0,        960,        960,       64,       68, 0x1dd81d74
++0,       1024,       1024,       64,       68, 0x73b41edb
++0,       1088,       1088,       64,       68, 0x36e71d6e
++0,       1152,       1152,       64,       68, 0x71362068
++0,       1216,       1216,       64,       68, 0xd7fb25d2
++0,       1280,       1280,       64,       68, 0xe7bb16ff
++0,       1344,       1344,       64,       68, 0x5608221c
++0,       1408,       1408,       64,       68, 0xe06a204f
++0,       1472,       1472,       64,       68, 0xe5d31e17
++0,       1536,       1536,       64,       68, 0x54881e30
++0,       1600,       1600,       64,       68, 0x7e791aa3
++0,       1664,       1664,       64,       68, 0x449925e3
++0,       1728,       1728,       64,       68, 0x288c1ac1
++0,       1792,       1792,       64,       68, 0xa7751cd2
++0,       1856,       1856,       64,       68, 0x682c22a3
++0,       1920,       1920,       64,       68, 0x83701d7b
++0,       1984,       1984,       64,       68, 0xced021ed
++0,       2048,       2048,       64,       68, 0x1d6c1753
++0,       2112,       2112,       64,       68, 0x46cf24d9
++0,       2176,       2176,       64,       68, 0xf600218b
++0,       2240,       2240,       64,       68, 0xdf081a10
++0,       2304,       2304,       64,       68, 0xf8ba2254
++0,       2368,       2368,       64,       68, 0x44f61bb7
++0,       2432,       2432,       64,       68, 0x283a2488
++0,       2496,       2496,       64,       68, 0x91e81a5a
++0,       2560,       2560,       64,       68, 0x88e21f62
++0,       2624,       2624,       64,       68, 0x2faf22e9
++0,       2688,       2688,       64,       68, 0x28a3191b
++0,       2752,       2752,       64,       68, 0x73bf21b7
++0,       2816,       2816,       64,       68, 0xc30c1e66
++0,       2880,       2880,       64,       68, 0xaae52339
++0,       2944,       2944,       64,       68, 0xf9961e9b
++0,       3008,       3008,       64,       68, 0xfb7b19e2
++0,       3072,       3072,       64,       68, 0x4b88271f
++0,       3136,       3136,       64,       68, 0xd0b61ae7
++0,       3200,       3200,       64,       68, 0xec47200d
++0,       3264,       3264,       64,       68, 0xc6f11c84
++0,       3328,       3328,       64,       68, 0x0a641f14
++0,       3392,       3392,       64,       68, 0x85132371
++0,       3456,       3456,       64,       68, 0xf29a1538
++0,       3520,       3520,       64,       68, 0x9f4325cc
++0,       3584,       3584,       64,       68, 0x6ef91e1a
++0,       3648,       3648,       64,       68, 0x40771e35
++0,       3712,       3712,       64,       68, 0x4e1d1db0
++0,       3776,       3776,       64,       68, 0x08811df9
++0,       3840,       3840,       64,       68, 0x141a26a0
++0,       3904,       3904,       64,       68, 0x0b1f1925
++0,       3968,       3968,       64,       68, 0xf6fa1f38
++0,       4032,       4032,       64,       68, 0x78742327
++0,       4096,       4096,       64,       68, 0xebac1ecc
++0,       4160,       4160,       64,       68, 0x8d711ff0
++0,       4224,       4224,       64,       68, 0x215417f8
++0,       4288,       4288,       64,       68, 0x35f72524
++0,       4352,       4352,       64,       68, 0x63e71db5
++0,       4416,       4416,       64,       68, 0xfa831a65
++0,       4480,       4480,       64,       68, 0x8aef2208
++0,       4544,       4544,       64,       68, 0x49051be2
++0,       4608,       4608,       64,       68, 0xf3dd22ef
++0,       4672,       4672,       64,       68, 0x80db18d9
++0,       4736,       4736,       64,       68, 0xf92e22e4
++0,       4800,       4800,       64,       68, 0x37142368
++0,       4864,       4864,       64,       68, 0x983f1a46
++0,       4928,       4928,       64,       68, 0x0dd0215b
++0,       4992,       4992,       64,       68, 0x69141cfc
++0,       5056,       5056,       64,       68, 0xc2dd2386
++0,       5120,       5120,       64,       68, 0xb6ca1c4a
++0,       5184,       5184,       64,       68, 0x5b8e1cdf
++0,       5248,       5248,       64,       68, 0xb9ef24f1
++0,       5312,       5312,       64,       68, 0xd88e1936
++0,       5376,       5376,       64,       68, 0x23972017
++0,       5440,       5440,       64,       68, 0xf7941ede
++0,       5504,       5504,       64,       68, 0x32b62009
++0,       5568,       5568,       64,       68, 0xf0b61f4c
++0,       5632,       5632,       64,       68, 0x72f616f7
++0,       5696,       5696,       64,       68, 0x639c2634
++0,       5760,       5760,       64,       68, 0x19bd1d43
++0,       5824,       5824,       64,       68, 0x70901e9f
++0,       5888,       5888,       64,       68, 0x36481d9c
++0,       5952,       5952,       64,       68, 0x71562069
++0,       6016,       6016,       64,       68, 0xd7fb25d2
++0,       6080,       6080,       64,       68, 0xe4111678
++0,       6144,       6144,       64,       68, 0x5608221c
++0,       6208,       6208,       64,       68, 0xe06a204f
++0,       6272,       6272,       64,       68, 0xe5d31e17
++0,       6336,       6336,       64,       68, 0x56851eaf
++0,       6400,       6400,       64,       68, 0x78f71a32
++0,       6464,       6464,       64,       68, 0x4ac12656
++0,       6528,       6528,       64,       68, 0x2c0d1b0a
++0,       6592,       6592,       64,       68, 0xa3d01cab
++0,       6656,       6656,       64,       68, 0x6690228d
++0,       6720,       6720,       64,       68, 0x878b1dac
++0,       6784,       6784,       64,       68, 0xd1f42229
++0,       6848,       6848,       64,       68, 0x1e0b1725
++0,       6912,       6912,       64,       68, 0x46af24d8
++0,       6976,       6976,       64,       68, 0xf600218b
++0,       7040,       7040,       64,       68, 0xe2b21a97
++0,       7104,       7104,       64,       68, 0xf8ba2254
++0,       7168,       7168,       64,       68, 0x44f61bb7
++0,       7232,       7232,       64,       68, 0x283a2488
++0,       7296,       7296,       64,       68, 0x8feb19db
++0,       7360,       7360,       64,       68, 0x8e641fd3
++0,       7424,       7424,       64,       68, 0x29872276
++0,       7488,       7488,       64,       68, 0x252218d2
++0,       7552,       7552,       64,       68, 0x776421de
++0,       7616,       7616,       64,       68, 0xc4a81e7c
++0,       7680,       7680,       64,       68, 0xa6ca2308
++0,       7744,       7744,       64,       68, 0xf6721e5f
++0,       7808,       7808,       64,       68, 0xfadc1a10
++0,       7872,       7872,       64,       68, 0x4ba82720
++0,       7936,       7936,       64,       68, 0xd0b61ae7
++0,       8000,       8000,       64,       68, 0xe89d1f86
++0,       8064,       8064,       64,       68, 0xc6f11c84
++0,       8128,       8128,       64,       68, 0x0a641f14
++0,       8192,       8192,       64,       68, 0x85132371
++0,       8256,       8256,       64,       68, 0xf49715b7
++0,       8320,       8320,       64,       68, 0x99c1255b
++0,       8384,       8384,       64,       68, 0x75211e8d
++0,       8448,       8448,       64,       68, 0x43f81e7e
++0,       8512,       8512,       64,       68, 0x4a781d89
++0,       8576,       8576,       64,       68, 0x06e51de3
++0,       8640,       8640,       64,       68, 0x183526d1
++0,       8704,       8704,       64,       68, 0x0e431961
++0,       8768,       8768,       64,       68, 0xf7991f0a
++0,       8832,       8832,       64,       68, 0x78542326
++0,       8896,       8896,       64,       68, 0xebac1ecc
++0,       8960,       8960,       64,       68, 0x911b2077
++0,       9024,       9024,       64,       68, 0x215417f8
++0,       9088,       9088,       64,       68, 0x35f72524
++0,       9152,       9152,       64,       68, 0x63e71db5
++0,       9216,       9216,       64,       68, 0xf88619e6
++0,       9280,       9280,       64,       68, 0x90712279
++0,       9344,       9344,       64,       68, 0x42dd1b6f
++0,       9408,       9408,       64,       68, 0xf05c22a6
++0,       9472,       9472,       64,       68, 0x84801900
++0,       9536,       9536,       64,       68, 0xfaca22fa
++0,       9600,       9600,        1,       68, 0x00340ca0, S=1, Skip Samples,       10, 0x017a003f
+Index: FFmpeg/tests/ref/fate/caf-ima4-loop-remux
+===================================================================
+--- /dev/null
++++ FFmpeg/tests/ref/fate/caf-ima4-loop-remux
+@@ -0,0 +1,8 @@
++#tb 0: 1/48000
++#media_type 0: audio
++#codec_id 0: adpcm_ima_qt
++#sample_rate 0: 48000
++#channel_layout_name 0: stereo
++0,          0,          0,       64,       68, 0xfaca22fa
++0,         64,         64,       64,       68, 0x00340ca0
++stream|duration_ts=19328|nb_read_packets=302
+Index: FFmpeg/tests/ref/fate/eval
+===================================================================
+--- FFmpeg.orig/tests/ref/fate/eval
++++ FFmpeg/tests/ref/fate/eval
+@@ -259,6 +259,21 @@ Evaluating 'root(sin(ld(0))+6+sin(ld(0)/
+ Evaluating '7000000B*random(0)'
+ '7000000B*random(0)' -> 12864914.486611
+ 
++Evaluating '-taylor(1, 1)'
++'-taylor(1, 1)' -> -2.718282
++
++Evaluating '100-root(ld(0)-3, 10)'
++'100-root(ld(0)-3, 10)' -> 97.000000
++
++Evaluating 'st(0, 0); 100-while(lt(ld(0), 3), st(0, ld(0)+1)*2)'
++'st(0, 0); 100-while(lt(ld(0), 3), st(0, ld(0)+1)*2)' -> 94.000000
++
++Evaluating 'st(0, 42); st(1, random(0)); st(0, 42); ld(1)-random(0)'
++'st(0, 42); st(1, random(0)); st(0, 42); ld(1)-random(0)' -> 0.000000
++
++Evaluating 'st(0, 42); 100-randomi(0, 10, 20)'
++'st(0, 42); 100-randomi(0, 10, 20)' -> 84.799209
++
+ Evaluating 'squish(2)'
+ 'squish(2)' -> 0.000335
+ 
+Index: FFmpeg/tests/ref/fate/ffmpeg-filter_complex-nullsink
+===================================================================
+--- /dev/null
++++ FFmpeg/tests/ref/fate/ffmpeg-filter_complex-nullsink
+@@ -0,0 +1,10 @@
++#tb 0: 1/5
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 320x240
++#sar 0: 1/1
++0,          0,          0,        1,   115200, 0x375ec573
++0,          1,          1,        1,   115200, 0x375ec573
++0,          2,          2,        1,   115200, 0x375ec573
++0,          3,          3,        1,   115200, 0x375ec573
++0,          4,          4,        1,   115200, 0x375ec573
+Index: FFmpeg/tests/ref/fate/mpeg4-als-conformance-07
+===================================================================
+--- /dev/null
++++ FFmpeg/tests/ref/fate/mpeg4-als-conformance-07
+@@ -0,0 +1 @@
++CRC=0x064dc932
+Index: FFmpeg/tests/ref/seek/av1-annexb
+===================================================================
+--- /dev/null
++++ FFmpeg/tests/ref/seek/av1-annexb
+@@ -0,0 +1,40 @@
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st:-1 flags:0  ts:-1.000000
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st:-1 flags:1  ts: 1.894167
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret:-1         st: 0 flags:0  ts: 0.788334
++ret:-1         st: 0 flags:1  ts:-0.317499
++ret:-1         st:-1 flags:0  ts: 2.576668
++ret: 0         st:-1 flags:1  ts: 1.470835
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret:-1         st: 0 flags:0  ts: 0.365002
++ret:-1         st: 0 flags:1  ts:-0.740831
++ret:-1         st:-1 flags:0  ts: 2.153336
++ret: 0         st:-1 flags:1  ts: 1.047503
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st: 0 flags:0  ts:-0.058330
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st: 0 flags:1  ts: 2.835837
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret:-1         st:-1 flags:0  ts: 1.730004
++ret: 0         st:-1 flags:1  ts: 0.624171
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st: 0 flags:0  ts:-0.481662
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st: 0 flags:1  ts: 2.412505
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret:-1         st:-1 flags:0  ts: 1.306672
++ret: 0         st:-1 flags:1  ts: 0.200839
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st: 0 flags:0  ts:-0.904994
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret: 0         st: 0 flags:1  ts: 1.989173
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret:-1         st:-1 flags:0  ts: 0.883340
++ret:-1         st:-1 flags:1  ts:-0.222493
++ret:-1         st: 0 flags:0  ts: 2.671674
++ret: 0         st: 0 flags:1  ts: 1.565841
++ret: 0         st: 0 flags:1 dts: 0.000000 pts: 0.000000 pos:      0 size: 12691
++ret:-1         st:-1 flags:0  ts: 0.460008
++ret:-1         st:-1 flags:1  ts:-0.645825

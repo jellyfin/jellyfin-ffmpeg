@@ -104,3 +104,4 @@
 0104-preseve-requested-dimensions-in-hardware-buffers.patch
 0105-backport-fixes-for-using-skipframe-nokey-on-hevc-opengop.patch
 0106-backport-hlsenc-fix-segment-dur-with-mixed-stream-tb.patch
+0107-backport-fixes-by-comparing-n8.1.4-and-release-8.1.patch

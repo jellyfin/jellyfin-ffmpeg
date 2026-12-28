@@ -982,18 +982,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
  #if CONFIG_CUDA
      /* Importing external memory into cuda is really expensive so we keep the
       * memory imported all the time */
-@@ -687,7 +690,9 @@ static const VulkanOptExtension optional
- 
- static const VulkanOptExtension optional_device_exts[] = {
-     /* Misc or required by other extensions */
--    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,               FF_VK_EXT_PORTABILITY_SUBSET     },
-+    /* Disabled in the registry and dropped from the headers, but existing
-+     * portability implementations still expose it and require it enabled */
-+    { "VK_KHR_portability_subset",                            FF_VK_EXT_PORTABILITY_SUBSET     },
-     { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,                  FF_VK_EXT_PUSH_DESCRIPTOR        },
-     { VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME,              FF_VK_EXT_DEVICE_DRM             },
-     { VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,              FF_VK_EXT_ATOMIC_FLOAT           },
-@@ -2638,8 +2643,10 @@ static int switch_layout(AVHWFramesConte
+@@ -2638,8 +2641,10 @@ static int switch_layout(AVHWFramesConte
      cmd_buf = exec->buf;
      ff_vk_exec_start(&p->vkctx, exec);
  
@@ -1005,7 +994,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
                                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
      if (err < 0)
          return err;
-@@ -2717,11 +2724,11 @@ static int prepare_frame(AVHWFramesConte
+@@ -2717,11 +2722,11 @@ static int prepare_frame(AVHWFramesConte
      AVVulkanFramesContext *hwfc_vk = hwfc->hwctx;
      if (hwfc_vk->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT &&
          (pmode != PREP_MODE_EXTERNAL_EXPORT) &&
@@ -1021,7 +1010,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
  
      return switch_layout(hwfc, ectx, frame, pmode);
  }
-@@ -2789,6 +2796,7 @@ static int create_frame(AVHWFramesContex
+@@ -2789,6 +2794,7 @@ static int create_frame(AVHWFramesContex
          av_log(ctx, AV_LOG_ERROR, "Unable to allocate memory for AVVkFrame!\n");
          return AVERROR(ENOMEM);
      }
@@ -1029,7 +1018,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
  
      // TODO: check width and height for alignment in case of multiplanar (must be mod-2 if subsampled)
  
-@@ -2898,7 +2906,7 @@ static void try_export_flags(AVHWFramesC
+@@ -2898,7 +2904,7 @@ static void try_export_flags(AVHWFramesC
          .tiling = hwctx->tiling,
          .usage  = hwctx->usage,
          .flags  = (hwctx->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && has_mods) ?
@@ -1038,7 +1027,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      };
  
      nb_mods = has_mods ? drm_mod_info->drmFormatModifierCount : 1;
-@@ -3043,6 +3051,7 @@ static int vulkan_frames_init(AVHWFrames
+@@ -3043,6 +3049,7 @@ static int vulkan_frames_init(AVHWFrames
      VkImageUsageFlags supported_usage;
      FFVulkanFunctions *vk = &p->vkctx.vkfn;
      const struct FFVkFormatEntry *fmt;
@@ -1046,7 +1035,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      int disable_multiplane = p->disable_multiplane ||
                               (hwctx->flags & AV_VK_FRAME_FLAG_DISABLE_MULTIPLANE);
      int is_lone_dpb = ((hwctx->usage & VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR) ||
-@@ -3066,6 +3075,12 @@ static int vulkan_frames_init(AVHWFrames
+@@ -3066,6 +3073,12 @@ static int vulkan_frames_init(AVHWFrames
          return AVERROR(EINVAL);
      }
  
@@ -1059,7 +1048,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      if (hwctx->format[0] != VK_FORMAT_UNDEFINED) {
          if (hwctx->format[0] != fmt->vkf) {
              for (int i = 0; i < fmt->nb_images_fallback; i++) {
-@@ -3115,13 +3130,20 @@ static int vulkan_frames_init(AVHWFrames
+@@ -3115,13 +3128,20 @@ static int vulkan_frames_init(AVHWFrames
                                             VK_IMAGE_USAGE_STORAGE_BIT      |
                                             VK_IMAGE_USAGE_SAMPLED_BIT);
  
@@ -1082,7 +1071,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
              (p->vkctx.extensions & FF_VK_EXT_VIDEO_ENCODE_QUEUE) &&
              (p->vkctx.extensions & FF_VK_EXT_VIDEO_MAINTENANCE_1))
              hwctx->usage |= VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR;
-@@ -3227,8 +3249,8 @@ static int vulkan_frames_init(AVHWFrames
+@@ -3227,8 +3247,8 @@ static int vulkan_frames_init(AVHWFrames
              }
              vk->GetPhysicalDeviceFormatProperties2(dev_hwctx->phys_dev, fmt->fallback[i], &fmtp);
  
@@ -1093,7 +1082,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
                  if (m->drmFormatModifier == drm_mod.drmFormatModifier) {
                      mod_props = m;
                      break;
-@@ -3502,6 +3524,7 @@ static int vulkan_map_from_drm_frame_des
+@@ -3502,6 +3522,7 @@ static int vulkan_map_from_drm_frame_des
              goto fail;
          }
  
@@ -1101,7 +1090,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
          f->queue_family[i] = VK_QUEUE_FAMILY_EXTERNAL;
          f->layout[i] = create_info.initialLayout;
          f->access[i] = 0x0;
-@@ -3700,13 +3723,25 @@ static int vulkan_map_from_drm_frame_syn
+@@ -3700,13 +3721,25 @@ static int vulkan_map_from_drm_frame_syn
          if (err < 0)
              return err;
  
@@ -1130,7 +1119,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
                              VK_PIPELINE_STAGE_2_NONE,
                              VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                              ((flags & AV_HWFRAME_MAP_READ) ?
-@@ -4495,7 +4530,7 @@ static int vulkan_map_from(AVHWFramesCon
+@@ -4495,7 +4528,7 @@ static int vulkan_map_from(AVHWFramesCon
  
  static int copy_buffer_data(AVHWFramesContext *hwfc, AVBufferRef *buf,
                              AVFrame *swf, VkBufferImageCopy *region,
@@ -1139,7 +1128,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
  {
      int err;
      VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
-@@ -4505,7 +4540,7 @@ static int copy_buffer_data(AVHWFramesCo
+@@ -4505,7 +4538,7 @@ static int copy_buffer_data(AVHWFramesCo
      /* Copy only the visible bytes of each row, the last row of a plane
       * does not have to extend to the full linesize. */
      for (int i = 0; i < planes; i++) {
@@ -1148,7 +1137,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
          if (bytewidth[i] < 0)
              return bytewidth[i];
      }
-@@ -4549,7 +4584,6 @@ static int get_plane_buf(AVHWFramesConte
+@@ -4549,7 +4582,6 @@ static int get_plane_buf(AVHWFramesConte
                           AVFrame *swf, VkBufferImageCopy *region, int upload)
  {
      int err;
@@ -1156,7 +1145,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      VulkanFramesPriv *fp = hwfc->hwctx;
      VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
      const int planes = av_pix_fmt_count_planes(swf->format);
-@@ -4558,19 +4592,11 @@ static int get_plane_buf(AVHWFramesConte
+@@ -4558,19 +4590,11 @@ static int get_plane_buf(AVHWFramesConte
  
      size_t buf_offset = 0;
      for (int i = 0; i < planes; i++) {
@@ -1180,7 +1169,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
                                p->props.properties.limits.optimalBufferCopyOffsetAlignment);
      }
  
-@@ -4672,10 +4698,12 @@ static int vulkan_transfer_host(AVHWFram
+@@ -4672,10 +4696,12 @@ static int vulkan_transfer_host(AVHWFram
          if (compat)
              continue;
  
@@ -1194,7 +1183,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
              .newLayout = VK_IMAGE_LAYOUT_GENERAL,
              .subresourceRange = {
                  .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-@@ -4766,7 +4794,6 @@ static int vulkan_transfer_frame(AVHWFra
+@@ -4766,7 +4792,6 @@ static int vulkan_transfer_frame(AVHWFra
  {
      int err;
      VulkanFramesPriv *fp = hwfc->hwctx;
@@ -1202,7 +1191,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
      VulkanDevicePriv *p = hwfc->device_ctx->hwctx;
      FFVulkanFunctions *vk = &p->vkctx.vkfn;
  
-@@ -4797,13 +4824,39 @@ static int vulkan_transfer_frame(AVHWFra
+@@ -4797,13 +4822,39 @@ static int vulkan_transfer_frame(AVHWFra
      if (swf->width > hwfc->width || swf->height > hwfc->height)
          return AVERROR(EINVAL);
  
@@ -1246,7 +1235,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
  
          /* Buffer region for this plane */
          region[i] = (VkBufferImageCopy) {
-@@ -4830,7 +4883,7 @@ static int vulkan_transfer_frame(AVHWFra
+@@ -4830,7 +4881,7 @@ static int vulkan_transfer_frame(AVHWFra
          nb_bufs = 1;
  
          if (upload) {
@@ -1255,7 +1244,7 @@ Index: FFmpeg/libavutil/hwcontext_vulkan.c
              if (err < 0)
                  goto end;
          }
-@@ -4911,7 +4964,7 @@ static int vulkan_transfer_frame(AVHWFra
+@@ -4911,7 +4962,7 @@ static int vulkan_transfer_frame(AVHWFra
      } else if (!upload) {
          ff_vk_exec_wait(&p->vkctx, exec);
          if (!host_mapped)
