@@ -26,9 +26,9 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 ===================================================================
 --- /dev/null
 +++ FFmpeg/libavfilter/vsrc_alphasrc.c
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,176 @@
 +/*
-+ * Copyright (c) 2021 NyanMisaka
++ * Copyright (c) 2026 NyanMisaka
 + *
 + * This file is part of FFmpeg.
 + *
@@ -69,6 +69,7 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 +    int64_t duration, start;
 +    int out_w, out_h;
 +    int rgb, planar;
++    AVFrame *picref;
 +} AlphaSrc;
 +
 +static av_cold int alphasrc_init(AVFilterContext *ctx)
@@ -82,6 +83,13 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 +        s->pts += av_rescale_q(s->start, AV_TIME_BASE_Q, s->time_base);
 +
 +    return 0;
++}
++
++static av_cold void alphasrc_uninit(AVFilterContext *ctx)
++{
++    AlphaSrc *s = ctx->priv;
++
++    av_frame_free(&s->picref);
 +}
 +
 +static int alphasrc_query_formats(const AVFilterContext *ctx,
@@ -118,15 +126,32 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 +    outlink->time_base  = s->time_base;
 +    outlink->sample_aspect_ratio = (AVRational){1, 1};
 +
++    av_frame_free(&s->picref);
++    s->picref = ff_get_video_buffer(outlink, outlink->w, outlink->h);
++    if (!s->picref)
++        return AVERROR(ENOMEM);
++
++    for (int i = 0; i < AV_NUM_DATA_POINTERS; i++) {
++        if (s->picref->buf[i]) {
++            if (s->rgb)
++                memset(s->picref->buf[i]->data, 0, s->picref->buf[i]->size);
++            else if (s->planar)
++                memset(s->picref->buf[i]->data, (i == 0) ? 16 : ((i == 1 || i == 2) ? 128 : 0), s->picref->buf[i]->size);
++        }
++    }
++    s->picref->sample_aspect_ratio = outlink->sample_aspect_ratio;
++    s->picref->duration = 1;
++
 +    return 0;
 +}
 +
-+static int alphasrc_request_frame(AVFilterLink *outlink)
++static int alphasrc_activate(AVFilterContext *ctx)
 +{
-+    AVFilterContext *ctx = outlink->src;
++    AVFilterLink *outlink = ctx->outputs[0];
 +    AlphaSrc *s = ctx->priv;
-+    AVFrame *out;
-+    int i;
++
++    if (!ff_outlink_frame_wanted(outlink))
++        return FFERROR_NOT_READY;
 +
 +    if (s->duration > 0 &&
 +        av_rescale_q(s->pts, s->time_base, AV_TIME_BASE_Q) >= s->duration) {
@@ -134,18 +159,9 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 +        return 0;
 +    }
 +
-+    out = ff_get_video_buffer(outlink, outlink->w, outlink->h);
++    AVFrame *out = av_frame_clone(s->picref);
 +    if (!out)
 +        return AVERROR(ENOMEM);
-+
-+    for (i = 0; i < AV_NUM_DATA_POINTERS; i++) {
-+        if (out->buf[i]) {
-+            if (s->rgb)
-+                memset(out->buf[i]->data, 0, out->buf[i]->size);
-+            else if (s->planar)
-+                memset(out->buf[i]->data, (i == 0) ? 16 : ((i == 1 || i == 2) ? 128 : 0), out->buf[i]->size);
-+        }
-+    }
 +
 +    out->pts = s->pts++;
 +
@@ -169,10 +185,9 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 +
 +static const AVFilterPad alphasrc_outputs[] = {
 +    {
-+        .name          = "default",
-+        .type          = AVMEDIA_TYPE_VIDEO,
-+        .config_props  = alphasrc_config_output,
-+        .request_frame = alphasrc_request_frame,
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .config_props = alphasrc_config_output,
 +    },
 +};
 +
@@ -182,7 +197,8 @@ Index: FFmpeg/libavfilter/vsrc_alphasrc.c
 +    .priv_size     = sizeof(AlphaSrc),
 +    .p.priv_class  = &alphasrc_class,
 +    .init          = alphasrc_init,
-+    .uninit        = NULL,
++    .uninit        = alphasrc_uninit,
++    .activate      = alphasrc_activate,
 +    .p.inputs      = NULL,
 +    FILTER_OUTPUTS(alphasrc_outputs),
 +    FILTER_QUERY_FUNC2(alphasrc_query_formats),

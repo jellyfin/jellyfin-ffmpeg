@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://code.videolan.org/videolan/dav1d.git"
-SCRIPT_COMMIT="6c7bee685677fd997a431302be4fea8ea4017606"
+SCRIPT_COMMIT="fea5342874fecce9020b0580073962b1e4999b15"
 
 ffbuild_enabled() {
     return 0

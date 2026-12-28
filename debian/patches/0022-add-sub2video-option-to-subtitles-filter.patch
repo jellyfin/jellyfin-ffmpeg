@@ -401,36 +401,69 @@ Index: FFmpeg/libavfilter/vf_subtitles.c
      return 0;
  }
  
-@@ -234,20 +261,44 @@ static int filter_frame(AVFilterLink *in
+@@ -230,30 +257,73 @@ static void overlay_ass_image(AssContext
+     }
+ }
+ 
+-static int filter_frame(AVFilterLink *inlink, AVFrame *picref)
++static int activate(AVFilterContext *ctx)
  {
-     AVFilterContext *ctx = inlink->dst;
+-    AVFilterContext *ctx = inlink->dst;
++    AVFilterLink *inlink = ctx->inputs[0];
      AVFilterLink *outlink = ctx->outputs[0];
 +    FilterLink *outl = ff_filter_link(outlink);
      AssContext *ass = ctx->priv;
-     int detect_change = 0;
+-    int detect_change = 0;
 -    double time_ms = picref->pts * av_q2d(inlink->time_base) * 1000;
-+    int64_t time_ms = picref->pts * av_q2d(inlink->time_base) * 1000;
-     ASS_Image *image = ass_render_frame(ass->renderer, ass->track,
-                                         time_ms, &detect_change);
- 
-+    if (ass->sub2video) {
-+        if (!image && !ass->last_image && picref->pts <= ass->max_pts && outl->current_pts != AV_NOPTS_VALUE) {
+-    ASS_Image *image = ass_render_frame(ass->renderer, ass->track,
+-                                        time_ms, &detect_change);
++    AVFrame *picref = NULL;
++    int ret;
++
++    FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink);
++
++    ret = ff_inlink_consume_frame(inlink, &picref);
++    if (ret < 0)
++        return ret;
++
++    if (ret > 0) {
++        int detect_change = 0;
++        int64_t time_ms = picref->pts * av_q2d(inlink->time_base) * 1000;
++        ASS_Image *image = ass_render_frame(ass->renderer, ass->track,
++                                            time_ms, &detect_change);
++
++        if (ass->sub2video && !image && !ass->last_image &&
++            picref->pts <= ass->max_pts && outl->current_pts != AV_NOPTS_VALUE) {
 +            av_log(ctx, AV_LOG_DEBUG, "sub2video skip pts:%"PRId64"\n", picref->pts);
 +            av_frame_free(&picref);
-+            return 0;
-+        }
-+        ass->last_image = image != NULL;
-+    }
++        } else {
++            if (ass->sub2video)
++                ass->last_image = !!image;
 +
-     if (detect_change)
++            if (detect_change)
++                av_log(ctx, AV_LOG_DEBUG, "Change happened at time ms:%"PRId64"\n", time_ms);
++
++            ret = ff_inlink_make_frame_writable(inlink, &picref);
++            if (ret < 0) {
++                av_frame_free(&picref);
++                return ret;
++            }
++            overlay_ass_image(ass, picref, image);
+ 
+-    if (detect_change)
 -        av_log(ctx, AV_LOG_DEBUG, "Change happened at time ms:%f\n", time_ms);
-+        av_log(ctx, AV_LOG_DEBUG, "Change happened at time ms:%"PRId64"\n", time_ms);
++            return ff_filter_frame(outlink, picref);
++        }
++    }
  
-     overlay_ass_image(ass, picref, image);
+-    overlay_ass_image(ass, picref, image);
++    FF_FILTER_FORWARD_STATUS(inlink, outlink);
++    FF_FILTER_FORWARD_WANTED(outlink, inlink);
  
-     return ff_filter_frame(outlink, picref);
- }
- 
+-    return ff_filter_frame(outlink, picref);
++    return FFERROR_NOT_READY;
++}
++
 +static void get_max_timestamp(AVFilterContext *ctx)
 +{
 +    AssContext *ass = ctx->priv;
@@ -443,12 +476,18 @@ Index: FFmpeg/libavfilter/vf_subtitles.c
 +            ass->max_ts_ms = FFMAX(event->Start + event->Duration, ass->max_ts_ms);
 +        }
 +    }
-+}
-+
+ }
+ 
  static const AVFilterPad ass_inputs[] = {
      {
          .name             = "default",
-@@ -262,10 +313,6 @@ static const AVFilterPad ass_inputs[] =
+         .type             = AVMEDIA_TYPE_VIDEO,
+-        .flags            = AVFILTERPAD_FLAG_NEEDS_WRITABLE,
+-        .filter_frame     = filter_frame,
+         .config_props     = config_input,
+     },
+ };
+@@ -262,10 +332,6 @@ static const AVFilterPad ass_inputs[] =
  
  static const AVOption ass_options[] = {
      COMMON_OPTIONS
@@ -459,7 +498,7 @@ Index: FFmpeg/libavfilter/vf_subtitles.c
      {NULL},
  };
  
-@@ -289,6 +336,9 @@ static av_cold int init_ass(AVFilterCont
+@@ -289,6 +355,9 @@ static av_cold int init_ass(AVFilterCont
                 ass->filename);
          return AVERROR(EINVAL);
      }
@@ -469,7 +508,15 @@ Index: FFmpeg/libavfilter/vf_subtitles.c
      return 0;
  }
  
-@@ -310,8 +360,8 @@ const FFFilter ff_vf_ass = {
+@@ -299,6 +368,7 @@ const FFFilter ff_vf_ass = {
+     .priv_size     = sizeof(AssContext),
+     .init          = init_ass,
+     .uninit        = uninit,
++    .activate      = activate,
+     FILTER_INPUTS(ass_inputs),
+     FILTER_OUTPUTS(ff_video_default_filterpad),
+     FILTER_QUERY_FUNC2(query_formats),
+@@ -310,8 +380,8 @@ const FFFilter ff_vf_ass = {
  static const AVOption subtitles_options[] = {
      COMMON_OPTIONS
      {"charenc",      "set input character encoding", OFFSET(charenc),      AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS},
@@ -480,7 +527,7 @@ Index: FFmpeg/libavfilter/vf_subtitles.c
      {"force_style",  "force subtitle style",         OFFSET(force_style),  AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS},
  #if FF_ASS_FEATURE_WRAP_UNICODE
      {"wrap_unicode", "break lines according to the Unicode Line Breaking Algorithm", OFFSET(wrap_unicode), AV_OPT_TYPE_BOOL, { .i64 = -1 }, -1, 1, FLAGS },
-@@ -540,6 +590,8 @@ static av_cold int init_subtitles(AVFilt
+@@ -540,6 +610,8 @@ static av_cold int init_subtitles(AVFilt
          avsubtitle_free(&sub);
      }
  
@@ -489,3 +536,11 @@ Index: FFmpeg/libavfilter/vf_subtitles.c
  end:
      av_dict_free(&codec_opts);
      avcodec_free_context(&dec_ctx);
+@@ -554,6 +626,7 @@ const FFFilter ff_vf_subtitles = {
+     .priv_size     = sizeof(AssContext),
+     .init          = init_subtitles,
+     .uninit        = uninit,
++    .activate      = activate,
+     FILTER_INPUTS(ass_inputs),
+     FILTER_OUTPUTS(ff_video_default_filterpad),
+     FILTER_QUERY_FUNC2(query_formats),

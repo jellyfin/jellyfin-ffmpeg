@@ -104,6 +104,82 @@ Index: FFmpeg/libavcodec/qsvenc.c
      }
  
      return 0;
+Index: FFmpeg/libavfilter/qsvvpp.c
+===================================================================
+--- FFmpeg.orig/libavfilter/qsvvpp.c
++++ FFmpeg/libavfilter/qsvvpp.c
+@@ -956,6 +956,20 @@ int ff_qsvvpp_close(AVFilterContext *avc
+     return 0;
+ }
+ 
++static int output_frame(QSVVPPContext *s, AVFilterLink *outlink, QSVFrame *out_frame)
++{
++    int ret;
++
++    ret = s->filter_frame(outlink, out_frame->frame);
++    if (ret >= 0)
++        s->got_frame = 1;
++
++    out_frame->queued--;
++    out_frame->frame = NULL;
++
++    return ret;
++}
++
+ int ff_qsvvpp_filter_frame(QSVVPPContext *s, AVFilterLink *inlink, AVFrame *picref, AVFrame *propref)
+ {
+     AVFilterContext  *ctx     = inlink->dst;
+@@ -969,14 +983,9 @@ int ff_qsvvpp_filter_frame(QSVVPPContext
+         if (MFXVideoCORE_SyncOperation(s->session, aframe.sync, 1000) < 0)
+             av_log(ctx, AV_LOG_WARNING, "Sync failed.\n");
+ 
+-        filter_ret = s->filter_frame(outlink, aframe.frame->frame);
+-        if (filter_ret < 0) {
+-            av_frame_free(&aframe.frame->frame);
++        filter_ret = output_frame(s, outlink, aframe.frame);
++        if (filter_ret < 0)
+             return filter_ret;
+-        }
+-        aframe.frame->queued--;
+-        s->got_frame = 1;
+-        aframe.frame->frame = NULL;
+     };
+ 
+     if (!picref)
+@@ -1033,15 +1042,9 @@ int ff_qsvvpp_filter_frame(QSVVPPContext
+                 break;
+             }
+ 
+-            filter_ret = s->filter_frame(outlink, aframe.frame->frame);
+-            if (filter_ret < 0) {
+-                av_frame_free(&aframe.frame->frame);
++            filter_ret = output_frame(s, outlink, aframe.frame);
++            if (filter_ret < 0)
+                 return filter_ret;
+-            }
+-
+-            aframe.frame->queued--;
+-            s->got_frame = 1;
+-            aframe.frame->frame = NULL;
+         }
+     } while(ret == MFX_ERR_MORE_SURFACE);
+ 
+Index: FFmpeg/libavfilter/qsvvpp.h
+===================================================================
+--- FFmpeg.orig/libavfilter/qsvvpp.h
++++ FFmpeg/libavfilter/qsvvpp.h
+@@ -108,7 +108,10 @@ typedef struct QSVVPPCrop {
+ } QSVVPPCrop;
+ 
+ typedef struct QSVVPPParam {
+-    /* default is ff_filter_frame */
++    /*
++     * Defaults to ff_filter_frame and follows the same contract:
++     * the callback is responsible for unreferencing the frame on error.
++     */
+     int (*filter_frame)(AVFilterLink *outlink, AVFrame *frame);
+     int (*set_frame_ext_params)(AVFilterContext *ctx, const AVFrame *in, AVFrame *out, QSVVPPFrameParam *fp); /**< callback */
+ 
 Index: FFmpeg/libavfilter/vf_vpp_qsv.c
 ===================================================================
 --- FFmpeg.orig/libavfilter/vf_vpp_qsv.c

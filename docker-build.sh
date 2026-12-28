@@ -275,7 +275,7 @@ prepare_extra_common() {
 
     # DAV1D
     pushd ${SOURCE_DIR}
-    git clone -b 1.5.5 --depth=1 https://code.videolan.org/videolan/dav1d.git
+    git clone -b 1.6.0 --depth=1 https://code.videolan.org/videolan/dav1d.git
     meson setup dav1d dav1d_build \
         ${MESON_CROSS_OPT} \
         --prefix=${TARGET_DIR} \
@@ -292,7 +292,7 @@ prepare_extra_common() {
 
     # SVT-AV1
     pushd ${SOURCE_DIR}
-    git clone -b v4.3.0 --depth=1 https://gitlab.com/AOMediaCodec/SVT-AV1.git
+    git clone -b v4.3.1 --depth=1 https://github.com/AOMediaCodec/SVT-AV1.git
     pushd SVT-AV1
     mkdir build
     pushd build
@@ -310,20 +310,14 @@ prepare_extra_common() {
 
     # FDK-AAC-STRIPPED
     pushd ${SOURCE_DIR}
-    mkdir fdk-aac-stripped
+    git clone -b stripped5 --depth=1 https://gitlab.freedesktop.org/nyanmisaka/fdk-aac-stripped.git
     pushd fdk-aac-stripped
-    fdk_aac_ver="stripped5"
-    fdk_aac_link="https://gitlab.freedesktop.org/wtaymans/fdk-aac-stripped/-/archive/${fdk_aac_ver}/fdk-aac-stripped-${fdk_aac_ver}.tar.gz"
-    wget ${fdk_aac_link} -O fdk-aac-stripped.tar.gz
-    tar xaf fdk-aac-stripped.tar.gz
-    pushd fdk-aac-stripped-${fdk_aac_ver}
     ./autogen.sh
     ./configure \
         --disable-{static,silent-rules} \
         --prefix=${TARGET_DIR} CFLAGS="-O3 -DNDEBUG" CXXFLAGS="-O3 -DNDEBUG" ${CROSS_OPT}
     make -j$(nproc) && make install && make install DESTDIR=${SOURCE_DIR}/fdk-aac-stripped
     echo "fdk-aac-stripped${TARGET_DIR}/lib/libfdk-aac.so* usr/lib/jellyfin-ffmpeg/lib" >> ${DPKG_INSTALL_LIST}
-    popd
     popd
     popd
 
@@ -340,13 +334,8 @@ prepare_extra_common() {
 
     # LIBDRM
     pushd ${SOURCE_DIR}
-    mkdir libdrm
-    pushd libdrm
-    libdrm_ver="libdrm-2.4.134"
-    libdrm_link="https://gitlab.freedesktop.org/mesa/libdrm/-/archive/${libdrm_ver}/libdrm-${libdrm_ver}.tar.gz"
-    wget ${libdrm_link} -O libdrm.tar.gz
-    tar xaf libdrm.tar.gz
-    meson setup libdrm-${libdrm_ver} drm_build \
+    git clone -b libdrm-2.4.134 --depth=1 https://gitlab.freedesktop.org/mesa/drm.git
+    meson setup drm drm_build \
         ${MESON_CROSS_OPT} \
         --prefix=${TARGET_DIR} \
         --libdir=lib \
@@ -356,11 +345,10 @@ prepare_extra_common() {
         -D{etnaviv,valgrind,freedreno,vc4,vmwgfx,nouveau,man-pages}=disabled
     meson configure drm_build
     ninja -j$(nproc) -C drm_build install
-    cp -a ${TARGET_DIR}/lib/libdrm*.so* ${SOURCE_DIR}/libdrm
-    cp ${TARGET_DIR}/share/libdrm/*.ids ${SOURCE_DIR}/libdrm
-    echo "libdrm/libdrm*.so* usr/lib/jellyfin-ffmpeg/lib" >> ${DPKG_INSTALL_LIST}
-    echo "libdrm/*.ids usr/lib/jellyfin-ffmpeg/share/libdrm" >> ${DPKG_INSTALL_LIST}
-    popd
+    cp -a ${TARGET_DIR}/lib/libdrm*.so* ${SOURCE_DIR}/drm
+    cp ${TARGET_DIR}/share/libdrm/*.ids ${SOURCE_DIR}/drm
+    echo "drm/libdrm*.so* usr/lib/jellyfin-ffmpeg/lib" >> ${DPKG_INSTALL_LIST}
+    echo "drm/*.ids usr/lib/jellyfin-ffmpeg/share/libdrm" >> ${DPKG_INSTALL_LIST}
     popd
 
     # LIBVA
@@ -437,9 +425,8 @@ prepare_extra_common() {
     popd
 
     # SHADERC
-    shaderc_ver="v2026.5"
     pushd ${SOURCE_DIR}
-    git clone -b ${shaderc_ver} --depth=1 https://github.com/google/shaderc.git
+    git clone -b v2026.5 --depth=1 https://github.com/google/shaderc.git
     pushd shaderc
     ./utils/git-sync-deps
     shaderc_conf=$(echo -GNinja \
@@ -485,13 +472,8 @@ prepare_extra_common() {
             mesa_llvm_clc="disabled"
         fi
         pushd ${SOURCE_DIR}
-        mkdir mesa
-        pushd mesa
-        mesa_ver="26.0-backport"
-        mesa_link="https://gitlab.freedesktop.org/nyanmisaka/mesa/-/archive/${mesa_ver}/mesa-${mesa_ver}.tar.gz"
-        wget ${mesa_link} -O mesa.tar.gz
-        tar xaf mesa.tar.gz
-        meson setup mesa-${mesa_ver} mesa_build \
+        git clone -b 26.0-backport --depth=1 https://gitlab.freedesktop.org/nyanmisaka/mesa.git
+        meson setup mesa mesa_build \
             ${MESON_CROSS_OPT} \
             --prefix=${TARGET_DIR} \
             --libdir=lib \
@@ -535,7 +517,6 @@ prepare_extra_common() {
         echo "mesa/*defaults.conf usr/lib/jellyfin-ffmpeg/share/drirc.d" >> ${DPKG_INSTALL_LIST}
         cp ${TARGET_DIR}/share/vulkan/icd.d/*.json ${SOURCE_DIR}/mesa
         echo "mesa/*icd.*.json usr/lib/jellyfin-ffmpeg/share/vulkan/icd.d" >> ${DPKG_INSTALL_LIST}
-        popd
         popd
     fi
 
@@ -595,7 +576,7 @@ prepare_extra_amd64() {
 
     # GMMLIB
     pushd ${SOURCE_DIR}
-    git clone -b intel-gmmlib-22.10.2 --depth=1 https://github.com/intel/gmmlib.git
+    git clone -b intel-gmmlib-22.11.0 --depth=1 https://github.com/intel/gmmlib.git
     pushd gmmlib
     mkdir build && pushd build
     cmake -DCMAKE_INSTALL_PREFIX=${TARGET_DIR} ..
@@ -658,7 +639,7 @@ prepare_extra_amd64() {
     # VPL-GPU-RT (RT only)
     # Provides VPL runtime (libmfx-gen.so.1.2) for 11th Gen Tiger Lake and newer
     pushd ${SOURCE_DIR}
-    git clone -b intel-onevpl-26.3.5 --depth=1 https://github.com/intel/vpl-gpu-rt.git
+    git clone -b intel-onevpl-26.4.5 --depth=1 https://github.com/intel/vpl-gpu-rt.git
     pushd vpl-gpu-rt
     # Fix missing entries in PicStruct validation
     wget -q -O - https://github.com/intel/vpl-gpu-rt/commit/c7eb030.patch | git apply
@@ -680,7 +661,7 @@ prepare_extra_amd64() {
     # Full Feature Build: ENABLE_KERNELS=ON(Default) ENABLE_NONFREE_KERNELS=ON(Default)
     # Free Kernel Build: ENABLE_KERNELS=ON ENABLE_NONFREE_KERNELS=OFF
     pushd ${SOURCE_DIR}
-    git clone -b intel-media-26.3.5 --depth=1 https://github.com/intel/media-driver.git
+    git clone -b intel-media-26.4.5 --depth=1 https://github.com/intel/media-driver.git
     pushd media-driver
     # Enable VC1 decode on DG2 (note that MTL+ is not supported)
     wget -q -O - https://github.com/intel/media-driver/commit/e47702f.patch | git apply
